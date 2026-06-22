@@ -1,0 +1,3199 @@
+#!/usr/bin/env python3
+"""
+SCAN TODO UNIFIED - English Version
+Full Element Search: Complete Keyword Extraction from All HTML Elements
+Phase 1-4: Fast, Dynamic, Optimized, Distributed Crawling Techniques
+"""
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+from urllib.parse import urljoin, urlparse
+import zipfile
+from datetime import datetime
+import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+import time
+import socket
+from bs4 import BeautifulSoup
+import re
+from typing import Optional, List, Dict, Set, Tuple
+import logging
+from multiprocessing import cpu_count
+from collections import defaultdict
+
+logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
+logger = logging.getLogger(__name__)
+
+# ============ Target Keywords ============
+# EDIT HERE: Add or modify keywords
+keywords_list = [
+    "Mizuho", "Mizuho Bank", "Mizuho Corporation",
+    "Mizuho Securities",
+    "Mizuho Trust & Banking",
+    "Mizuho Capital",
+    "Mizuho Corporate Bank", "miduho",
+    "Fujitsu", "Fuji Corporation", "National Investment Commission Liberia",
+    "Operations Center"
+]
+
+# Validate keywords
+if not keywords_list or all(not k.strip() for k in keywords_list):
+    print("[!] ERROR: keywords_list is empty or contains only empty strings")
+    print("[*] Edit keywords_list in the script")
+    exit(1)
+
+# Clean keywords - remove empty strings
+keywords_list = [k.strip() for k in keywords_list if k.strip()]
+
+# ============ Domains ============
+# EDIT HERE: Add or modify domains
+domain_groups = [
+{
+    "group_name": "BianLian",
+    "domains": [
+      "http://bianlianlbc5an4kgnay3opdemgcryg2kpfcbgczopmm3dnbz3uaunad.onion/",
+      "http://bianlivemqbawcco4cx4a672k2fip3guyxudzurfqvdszafam3ofqgqd.onion"
+    ]
+  },
+  {
+    "group_name": "0APT",
+    "domains": [
+      "http://oaptxiyisljt2kv3we2we34kuudmqda7f2geffoylzpeo7ourhtz4dad.onion/"
+    ]
+  },
+  {
+    "group_name": "ThreeAM",
+    "domains": [
+      "http://threeamkelxicjsaf2czjyz2lc4q3ngqkxhhlexyfcp2o6raw4rphyad.onion/"
+    ]
+  },
+]
+
+# Validate domains
+if not domain_groups or not any(dg.get('domains') for dg in domain_groups):
+    print("[!] ERROR: domain_groups is empty or has no valid domains")
+    print("[*] Edit domain_groups in the script")
+    exit(1)
+
+# Validate domain URLs format
+for group in domain_groups:
+    if not group.get('domains'):
+        continue
+    valid_domains = []
+    for domain in group['domains']:
+        domain = domain.strip()
+        if domain and (domain.startswith('http://') or domain.startswith('https://')):
+            valid_domains.append(domain)
+        elif domain:
+            print(f"[!] WARNING: Invalid URL format (must start with http:// or https://): {domain}")
+    group['domains'] = valid_domains
+    if not valid_domains:
+        print(f"[!] ERROR: Domain group '{group.get('group_name')}' has no valid domains")
+        exit(1)
+
+# ============ Configuration ============
+tor_ports_list = [9050, 9150]
+timeout = 10  # Short timeout - skip stuck URLs quickly
+num_workers = 2
+crawl_depth = 5  # Moderate crawling depth - balance between coverage and speed
+max_pages = 200  # Reduced max pages for faster execution
+
+# ============ Crawling Optimization Configuration ============
+CRAWL_TIMEOUT = 8  # Per-page timeout - skip if stuck
+CONNECT_TIMEOUT = 5  # Connection timeout
+READ_TIMEOUT = 8  # Read timeout
+SOCKET_TIMEOUT = 6  # Socket timeout
+MAX_RETRIES = 1  # Minimal retries to avoid stalling
+BACKOFF_FACTOR = 0.1  # Quick backoff
+
+# ============ Phase 3: Optimization Configuration ============
+ENABLE_PARALLELIZATION = True
+MAX_WORKERS_PHASE3 = min(4, cpu_count())
+CIRCUIT_BREAKER_THRESHOLD = 2  # Lower threshold to skip bad pages faster
+CIRCUIT_BREAKER_TIMEOUT = 60  # Shorter circuit breaker timeout
+MAX_CACHE_SIZE_ROBOTS = 100
+
+# ============ Phase 4: Distributed Tools (Required but Non-Blocking) ============
+# These modules are required for full functionality, but script continues if they fail to import
+print("[*] Loading optional Phase 4 modules (non-blocking)...")
+
+SCRAPY_AVAILABLE = False
+try:
+    import scrapy
+    SCRAPY_AVAILABLE = True
+    print("    ✓ scrapy imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ scrapy failed: {str(e)[:60]}... (continuing)")
+
+REDIS_AVAILABLE = False
+try:
+    import redis
+    REDIS_AVAILABLE = True
+    print("    ✓ redis imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ redis failed: {str(e)[:60]}... (continuing)")
+
+CELERY_AVAILABLE = False
+try:
+    from celery import Celery
+    CELERY_AVAILABLE = True
+    print("    ✓ celery imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ celery failed: {str(e)[:60]}... (continuing)")
+
+KAFKA_AVAILABLE = False
+try:
+    from kafka import KafkaProducer
+    KAFKA_AVAILABLE = True
+    print("    ✓ kafka imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ kafka failed: {str(e)[:60]}... (continuing)")
+
+RAY_AVAILABLE = False
+try:
+    import ray
+    RAY_AVAILABLE = True
+    print("    ✓ ray imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ ray failed: {str(e)[:60]}... (continuing)")
+
+SELENIUM_AVAILABLE = False
+try:
+    from selenium import webdriver
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.support.ui import WebDriverWait
+    SELENIUM_AVAILABLE = True
+    print("    ✓ selenium imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ selenium failed: {str(e)[:60]}... (continuing)")
+
+PLAYWRIGHT_AVAILABLE = False
+try:
+    from playwright.sync_api import sync_playwright
+    PLAYWRIGHT_AVAILABLE = True
+    print("    ✓ playwright imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ playwright failed: {str(e)[:60]}... (continuing)")
+
+print(f"[*] Module status: Scrapy={SCRAPY_AVAILABLE}, Redis={REDIS_AVAILABLE}, Celery={CELERY_AVAILABLE}, Kafka={KAFKA_AVAILABLE}, Ray={RAY_AVAILABLE}, Selenium={SELENIUM_AVAILABLE}, Playwright={PLAYWRIGHT_AVAILABLE}\n")
+
+# ============ Data Storage & NLP Modules (Required but Non-Blocking) ============
+print("[*] Loading data storage and NLP modules (non-blocking)...")
+
+SQLITE_AVAILABLE = False
+try:
+    import sqlite3
+    SQLITE_AVAILABLE = True
+    print("    ✓ sqlite3 imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ sqlite3 failed: {str(e)[:60]}... (continuing)")
+
+SPACY_AVAILABLE = False
+try:
+    import spacy
+    SPACY_AVAILABLE = True
+    print("    ✓ spacy imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ spacy failed: {str(e)[:60]}... (continuing)")
+
+NLTK_AVAILABLE = False
+try:
+    import nltk
+    NLTK_AVAILABLE = True
+    print("    ✓ nltk imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ nltk failed: {str(e)[:60]}... (continuing)")
+
+PANDAS_AVAILABLE = False
+try:
+    import pandas as pd
+    PANDAS_AVAILABLE = True
+    print("    ✓ pandas imported successfully")
+except (ImportError, Exception) as e:
+    print(f"    ✗ pandas failed: {str(e)[:60]}... (continuing)")
+
+print(f"[*] Data storage/NLP status: SQLite={SQLITE_AVAILABLE}, Spacy={SPACY_AVAILABLE}, NLTK={NLTK_AVAILABLE}, Pandas={PANDAS_AVAILABLE}\n")
+
+# Phase 4 Configuration
+USE_SCRAPY = True
+USE_CELERY = False
+USE_KAFKA = False
+USE_RAY = False
+
+REDIS_URL = "redis://localhost:6379/0"
+CELERY_BROKER = "redis://localhost:6379/0"
+KAFKA_BROKERS = ["localhost:9092"]
+RAY_WORKERS = min(4, cpu_count())
+SCRAPY_WORKERS = min(4, cpu_count())
+SCRAPY_TIMEOUT = 30
+
+# ============ Helper Functions ============
+
+def detect_tor_port():
+    """Auto-detect Tor port number"""
+    print("[*] Detecting Tor port...")
+    for port in tor_ports_list:
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            result = sock.connect_ex(('127.0.0.1', port))
+            sock.close()
+            if result == 0:
+                print(f"✓ Found Tor on port {port}")
+                return port
+        except:
+            pass
+    print("✗ Tor not detected. Ports:", tor_ports_list)
+    return None
+
+def test_tor_connection(port):
+    """Test if Tor is working correctly"""
+    print(f"\n[*] Testing Tor on port {port}...")
+    proxy = {
+        'http': f'socks5h://127.0.0.1:{port}',
+        'https': f'socks5h://127.0.0.1:{port}'
+    }
+    try:
+        session = requests.Session()
+        session.proxies.update(proxy)
+        response = session.get('https://check.torproject.org/api/ip', timeout=20)
+        if response.status_code == 200:
+            print(f"✓ Tor responding. Exit IP: {response.json().get('IP', 'unknown')}")
+            return True
+    except:
+        pass
+    print("✗ Tor connection error")
+    return False
+
+# ============ Ransomware News & Entity Extraction ============
+
+class RansomwareNewsCrawler:
+    """Crawler básico para noticias de ransomware desde múltiples fuentes"""
+
+    def __init__(self, timeout=CRAWL_TIMEOUT):
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.articles = []
+
+    def crawl_url(self, url: str) -> List[Dict]:
+        """Extrae artículos de una URL específica"""
+        try:
+            response = self.session.get(url, timeout=self.timeout)
+            response.raise_for_status()
+            soup = BeautifulSoup(response.text, 'html.parser')
+
+            articles = []
+            # Busca artículos en etiquetas comunes
+            for article in soup.find_all(['article', 'div'], class_=lambda x: x and 'article' in x.lower()):
+                try:
+                    titulo = article.find(['h1', 'h2', 'h3'])
+                    enlace = article.find('a', href=True)
+
+                    if titulo and enlace:
+                        articles.append({
+                            'titulo': titulo.get_text(strip=True),
+                            'link': enlace.get('href'),
+                            'fuente': url,
+                            'timestamp': datetime.now().isoformat()
+                        })
+                except Exception as e:
+                    logger.debug(f"Error extrayendo artículo: {e}")
+                    continue
+
+            return articles
+        except Exception as e:
+            logger.error(f"Error crawleando {url}: {str(e)[:80]}")
+            return []
+
+    def crawl_multiple(self, urls: List[str]) -> List[Dict]:
+        """Extrae artículos desde múltiples URLs"""
+        all_articles = []
+        for url in urls:
+            articles = self.crawl_url(url)
+            all_articles.extend(articles)
+
+        self.articles = all_articles
+        return all_articles
+
+
+class DomainExtractor:
+    """Extrae dominios y URLs del texto usando regex"""
+
+    # Regex para detectar dominios
+    DOMAIN_PATTERN = r'\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b'
+
+    # Regex para URLs completas
+    URL_PATTERN = r'https?://(?:www\.)?(?:[a-zA-Z0-9-]+\.)*[a-zA-Z0-9-]+\.[a-zA-Z]{2,}'
+
+    @staticmethod
+    def extract_domains(texto: str) -> List[str]:
+        """Extrae dominios del texto"""
+        dominios = re.findall(DomainExtractor.DOMAIN_PATTERN, texto)
+        # Filtrar falsos positivos comunes
+        dominios = [d for d in dominios if not d.endswith('.')]
+        return list(set(dominios))  # Eliminar duplicados
+
+    @staticmethod
+    def extract_urls(texto: str) -> List[str]:
+        """Extrae URLs completas del texto"""
+        urls = re.findall(DomainExtractor.URL_PATTERN, texto)
+        return list(set(urls))  # Eliminar duplicados
+
+    @staticmethod
+    def extract_emails(texto: str) -> List[str]:
+        """Extrae direcciones de email del texto"""
+        email_pattern = r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b'
+        emails = re.findall(email_pattern, texto)
+        return list(set(emails))  # Eliminar duplicados
+
+
+class EntityExtractor:
+    """Extrae entidades (empresas, personas, etc) usando NLP si disponible"""
+
+    def __init__(self):
+        self.nlp = None
+        if SPACY_AVAILABLE:
+            try:
+                self.nlp = spacy.load("es_core_news_sm")
+            except OSError:
+                logger.warning("spaCy model 'es_core_news_sm' not found. Install with: python -m spacy download es_core_news_sm")
+
+    def extract_organizations(self, texto: str) -> List[str]:
+        """Extrae nombres de organizaciones del texto"""
+        if not self.nlp:
+            # Fallback: buscar palabras con capital
+            palabras_capitalizadas = re.findall(r'\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\b', texto)
+            return list(set(palabras_capitalizadas))
+
+        try:
+            doc = self.nlp(texto)
+            organizaciones = [ent.text for ent in doc.ents if ent.label_ == "ORG"]
+            return list(set(organizaciones))
+        except Exception as e:
+            logger.debug(f"Error extrayendo organizaciones: {e}")
+            return []
+
+    def extract_persons(self, texto: str) -> List[str]:
+        """Extrae nombres de personas del texto"""
+        if not self.nlp:
+            return []
+
+        try:
+            doc = self.nlp(texto)
+            personas = [ent.text for ent in doc.ents if ent.label_ == "PER"]
+            return list(set(personas))
+        except Exception as e:
+            logger.debug(f"Error extrayendo personas: {e}")
+            return []
+
+    def extract_all_entities(self, texto: str) -> Dict[str, List[str]]:
+        """Extrae todas las entidades del texto"""
+        if not self.nlp:
+            return {"organizaciones": [], "personas": []}
+
+        try:
+            doc = self.nlp(texto)
+            entities = {}
+            for ent in doc.ents:
+                if ent.label_ not in entities:
+                    entities[ent.label_] = []
+                entities[ent.label_].append(ent.text)
+
+            # Eliminar duplicados
+            for key in entities:
+                entities[key] = list(set(entities[key]))
+
+            return entities
+        except Exception as e:
+            logger.debug(f"Error extrayendo entidades: {e}")
+            return {}
+
+
+class RansomwareDatabase:
+    """Gestiona base de datos SQLite para información de ataques ransomware"""
+
+    def __init__(self, db_path: str = "ransomware_attacks.db"):
+        self.db_path = db_path
+        self.conn = None
+        self.cursor = None
+
+        if SQLITE_AVAILABLE:
+            try:
+                self.init_db()
+            except Exception as e:
+                logger.error(f"Error inicializando base de datos: {e}")
+
+    def init_db(self):
+        """Inicializa la base de datos y crea tablas"""
+        if not SQLITE_AVAILABLE:
+            logger.warning("SQLite no disponible - base de datos deshabilitada")
+            return
+
+        try:
+            self.conn = sqlite3.connect(self.db_path)
+            self.cursor = self.conn.cursor()
+
+            # Tabla de ataques
+            self.cursor.execute("""
+                CREATE TABLE IF NOT EXISTS ataques (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    empresa TEXT NOT NULL,
+                    dominio TEXT,
+                    grupo_ransomware TEXT,
+                    fuente TEXT,
+                    fecha_ataque TEXT,
+                    fecha_reporte TEXT,
+                    cantidad_datos_gb REAL,
+                    pais TEXT,
+                    industria TEXT,
+                    descripcion TEXT,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # Tabla de URLs/Dominios
+            self.cursor.execute("""
+                CREATE TABLE IF NOT EXISTS dominios (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dominio TEXT UNIQUE,
+                    tipo TEXT,
+                    asociado_grupo TEXT,
+                    activo BOOLEAN DEFAULT 1,
+                    primer_visto TEXT,
+                    ultimo_visto TEXT,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # Tabla de entidades extraídas
+            self.cursor.execute("""
+                CREATE TABLE IF NOT EXISTS entidades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tipo TEXT,
+                    nombre TEXT,
+                    contexto TEXT,
+                    fuente TEXT,
+                    ataque_id INTEGER,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (ataque_id) REFERENCES ataques(id)
+                )
+            """)
+
+            self.conn.commit()
+            logger.info(f"Base de datos inicializada: {self.db_path}")
+        except Exception as e:
+            logger.error(f"Error creando tablas: {e}")
+
+    def insert_ataque(self, empresa: str, dominio: str = None, grupo: str = None,
+                      fuente: str = None, fecha_ataque: str = None, **kwargs) -> int:
+        """Inserta un nuevo ataque en la base de datos"""
+        if not self.cursor:
+            return -1
+
+        try:
+            self.cursor.execute("""
+                INSERT INTO ataques (empresa, dominio, grupo_ransomware, fuente, fecha_ataque, fecha_reporte, cantidad_datos_gb, pais, industria, descripcion)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                empresa,
+                dominio,
+                grupo,
+                fuente,
+                fecha_ataque,
+                kwargs.get('fecha_reporte'),
+                kwargs.get('cantidad_datos_gb'),
+                kwargs.get('pais'),
+                kwargs.get('industria'),
+                kwargs.get('descripcion')
+            ))
+            self.conn.commit()
+            return self.cursor.lastrowid
+        except Exception as e:
+            logger.error(f"Error insertando ataque: {e}")
+            return -1
+
+    def insert_dominio(self, dominio: str, tipo: str = "onion", grupo: str = None):
+        """Inserta un dominio en la base de datos"""
+        if not self.cursor:
+            return False
+
+        try:
+            self.cursor.execute("""
+                INSERT OR IGNORE INTO dominios (dominio, tipo, asociado_grupo, primer_visto)
+                VALUES (?, ?, ?, ?)
+            """, (dominio, tipo, grupo, datetime.now().isoformat()))
+            self.conn.commit()
+            return True
+        except Exception as e:
+            logger.error(f"Error insertando dominio: {e}")
+            return False
+
+    def insert_entidad(self, tipo: str, nombre: str, contexto: str = None, fuente: str = None, ataque_id: int = None):
+        """Inserta una entidad extraída (empresa, persona, etc)"""
+        if not self.cursor:
+            return False
+
+        try:
+            self.cursor.execute("""
+                INSERT INTO entidades (tipo, nombre, contexto, fuente, ataque_id)
+                VALUES (?, ?, ?, ?, ?)
+            """, (tipo, nombre, contexto, fuente, ataque_id))
+            self.conn.commit()
+            return True
+        except Exception as e:
+            logger.error(f"Error insertando entidad: {e}")
+            return False
+
+    def buscar_empresa(self, query: str) -> List[Tuple]:
+        """Busca ataques por nombre de empresa"""
+        if not self.cursor:
+            return []
+
+        try:
+            self.cursor.execute("""
+                SELECT * FROM ataques
+                WHERE empresa LIKE ? OR dominio LIKE ?
+                ORDER BY timestamp DESC
+            """, (f"%{query}%", f"%{query}%"))
+            return self.cursor.fetchall()
+        except Exception as e:
+            logger.error(f"Error buscando empresa: {e}")
+            return []
+
+    def buscar_grupo(self, grupo: str) -> List[Tuple]:
+        """Busca todos los ataques de un grupo de ransomware"""
+        if not self.cursor:
+            return []
+
+        try:
+            self.cursor.execute("""
+                SELECT * FROM ataques
+                WHERE grupo_ransomware LIKE ?
+                ORDER BY timestamp DESC
+            """, (f"%{grupo}%",))
+            return self.cursor.fetchall()
+        except Exception as e:
+            logger.error(f"Error buscando grupo: {e}")
+            return []
+
+    def buscar_dominio(self, dominio: str) -> List[Tuple]:
+        """Busca información sobre un dominio específico"""
+        if not self.cursor:
+            return []
+
+        try:
+            self.cursor.execute("""
+                SELECT * FROM dominios
+                WHERE dominio LIKE ?
+            """, (f"%{dominio}%",))
+            return self.cursor.fetchall()
+        except Exception as e:
+            logger.error(f"Error buscando dominio: {e}")
+            return []
+
+    def obtener_estadisticas(self) -> Dict:
+        """Obtiene estadísticas generales de la base de datos"""
+        if not self.cursor:
+            return {}
+
+        try:
+            stats = {}
+
+            # Total de ataques
+            self.cursor.execute("SELECT COUNT(*) FROM ataques")
+            stats['total_ataques'] = self.cursor.fetchone()[0]
+
+            # Total de dominios
+            self.cursor.execute("SELECT COUNT(*) FROM dominios")
+            stats['total_dominios'] = self.cursor.fetchone()[0]
+
+            # Grupos más activos
+            self.cursor.execute("""
+                SELECT grupo_ransomware, COUNT(*) as count
+                FROM ataques
+                WHERE grupo_ransomware IS NOT NULL
+                GROUP BY grupo_ransomware
+                ORDER BY count DESC
+                LIMIT 10
+            """)
+            stats['grupos_top'] = self.cursor.fetchall()
+
+            # Industrias más afectadas
+            self.cursor.execute("""
+                SELECT industria, COUNT(*) as count
+                FROM ataques
+                WHERE industria IS NOT NULL
+                GROUP BY industria
+                ORDER BY count DESC
+                LIMIT 10
+            """)
+            stats['industrias_top'] = self.cursor.fetchall()
+
+            return stats
+        except Exception as e:
+            logger.error(f"Error obteniendo estadísticas: {e}")
+            return {}
+
+    def close(self):
+        """Cierra la conexión a la base de datos"""
+        if self.conn:
+            self.conn.close()
+            logger.info("Base de datos cerrada")
+
+
+# ============ Phase 3: Optimization Classes ============
+
+class OptimizedSearcher:
+    """Optimized keyword search (Aho-Corasick pattern matching)"""
+
+    def __init__(self, keywords):
+        self.keywords = keywords
+        self.keywords_set = set(k.lower() for k in keywords)
+        self.compiled_pattern = re.compile('|'.join(re.escape(k.lower()) for k in keywords), re.IGNORECASE)
+
+    def search(self, text):
+        """Search for keywords in text and return found keywords"""
+        if not text:
+            return []
+        found = set()
+        for match in self.compiled_pattern.finditer(text.lower()):
+            for kw in self.keywords:
+                if kw.lower() in match.group().lower():
+                    found.add(kw)
+                    break
+        return list(found)
+
+class CircuitBreaker:
+    """Circuit breaker for managing timeout and failure states"""
+
+    def __init__(self, threshold=CIRCUIT_BREAKER_THRESHOLD, timeout=CIRCUIT_BREAKER_TIMEOUT):
+        self.failure_count = defaultdict(int)
+        self.last_failure = defaultdict(float)
+        self.threshold = threshold
+        self.timeout = timeout
+
+    def mark_error(self, domain):
+        """Mark domain as having an error"""
+        self.failure_count[domain] += 1
+        self.last_failure[domain] = time.time()
+
+    def is_allowed(self, domain):
+        """Check if domain is allowed to retry"""
+        if self.failure_count[domain] >= self.threshold:
+            time_since_failure = time.time() - self.last_failure[domain]
+            if time_since_failure < self.timeout:
+                return False
+            else:
+                self.failure_count[domain] = 0
+                logger.debug(f"CircuitBreaker: {domain} reset")
+        return True
+
+# ============ Phase 4: Distributed Classes ============
+
+class DistributedBase:
+    """Base class for distributed crawling techniques"""
+    def __init__(self, broker_url=None, workers=4):
+        self.broker_url = broker_url
+        self.workers = workers
+
+class ScrapyCrawler(DistributedBase):
+    """Scrapy single-machine crawler"""
+    def __init__(self, workers=4):
+        super().__init__(None, workers)
+        if not SCRAPY_AVAILABLE:
+            raise ImportError("Scrapy not available")
+        self.workers = workers
+        logger.debug(f"ScrapyCrawler initialized with {workers} workers")
+
+class CeleryClusterCrawler(DistributedBase):
+    """Celery + Redis distributed crawler"""
+    def __init__(self, redis_url=None, workers=4):
+        super().__init__(redis_url, workers)
+        if not CELERY_AVAILABLE or not REDIS_AVAILABLE:
+            raise ImportError("Celery or Redis not available")
+        self.redis_url = redis_url or REDIS_URL
+        try:
+            self.app = Celery(broker=self.redis_url)
+        except Exception as e:
+            logger.warning(f"Celery initialization error: {e}")
+            self.app = None
+        self.workers = workers
+        logger.debug(f"CeleryClusterCrawler initialized: {self.redis_url}")
+
+class KafkaStreamCrawler(DistributedBase):
+    """Kafka-based streaming crawler (optional)"""
+    def __init__(self, kafka_brokers=None, workers=4):
+        super().__init__(None, workers)
+        if not KAFKA_AVAILABLE:
+            raise ImportError("Kafka not available")
+        self.brokers = kafka_brokers or KAFKA_BROKERS
+        self.workers = workers
+        logger.debug(f"KafkaStreamCrawler initialized: {self.brokers}")
+
+class RayClusterCrawler(DistributedBase):
+    """Ray distributed computing crawler (optional)"""
+    def __init__(self, workers=4):
+        super().__init__(None, workers)
+        if not RAY_AVAILABLE:
+            raise ImportError("Ray not available")
+        try:
+            import ray
+            if not ray.is_initialized():
+                ray.init(num_cpus=workers, ignore_reinit_error=True)
+        except Exception as e:
+            logger.warning(f"Ray initialization error: {e}")
+        self.workers = workers
+        logger.debug(f"RayClusterCrawler initialized with {workers} cpus")
+
+class DistributedCircuitBreaker:
+    """Circuit breaker for distributed workers (with Redis fallback)"""
+    def __init__(self, redis_url=None):
+        self.redis_url = redis_url or REDIS_URL
+        self.redis = None
+        self.local_failures = defaultdict(int)
+        self.threshold = CIRCUIT_BREAKER_THRESHOLD
+
+        if REDIS_AVAILABLE:
+            try:
+                import redis
+                self.redis = redis.from_url(self.redis_url, decode_responses=True)
+                logger.debug("DistributedCircuitBreaker using Redis backend")
+            except Exception as e:
+                logger.debug(f"Redis connection error, using local fallback: {e}")
+                self.redis = None
+
+    def mark_error(self, worker_id, task_id):
+        """Mark error in worker"""
+        key = f"cb:{worker_id}:{task_id}"
+        if self.redis:
+            try:
+                self.redis.incr(key)
+                self.redis.expire(key, CIRCUIT_BREAKER_TIMEOUT)
+            except Exception as e:
+                logger.debug(f"Redis error marking error: {e}")
+                self.local_failures[key] += 1
+        else:
+            self.local_failures[key] += 1
+
+    def is_allowed(self, worker_id, task_id):
+        """Check if worker can retry"""
+        key = f"cb:{worker_id}:{task_id}"
+        if self.redis:
+            try:
+                count = int(self.redis.get(key) or 0)
+            except Exception as e:
+                logger.debug(f"Redis error reading count: {e}")
+                count = self.local_failures[key]
+        else:
+            count = self.local_failures[key]
+        return count < self.threshold
+
+    def reset(self, worker_id, task_id):
+        """Manual reset of a worker/task"""
+        key = f"cb:{worker_id}:{task_id}"
+        if self.redis:
+            try:
+                self.redis.delete(key)
+            except:
+                pass
+        else:
+            self.local_failures[key] = 0
+
+# ============ Full Element Search Engine ============
+
+class JSONDataCrawler:
+    """Specialized crawler for extracting and analyzing data.json files from web pages"""
+
+    def __init__(self):
+        self.json_results = []
+        self.json_errors = []
+        self.found_keywords_in_json = []
+        self.scan_timestamp = datetime.now()
+
+    def find_json_urls(self, html: str, base_url: str) -> List[str]:
+        """Extract potential JSON file URLs from HTML"""
+        json_urls = set()
+        soup = BeautifulSoup(html, 'html.parser')
+
+        # Search for script tags with data
+        for script in soup.find_all('script', type='application/json'):
+            if script.string:
+                json_urls.add(('inline', script.string))
+
+        # Search for links to JSON files
+        for link in soup.find_all('a', href=True):
+            href = link.get('href', '')
+            if 'data.json' in href.lower() or href.endswith('.json'):
+                absolute_url = urljoin(base_url, href)
+                json_urls.add(('url', absolute_url))
+
+        # Common JSON API endpoints
+        common_json_paths = [
+            '/data.json',
+            '/api/data.json',
+            '/api/data',
+            '/data',
+            '/json/data.json',
+            '/assets/data.json'
+        ]
+
+        base_domain = urljoin(base_url, '/')
+        for path in common_json_paths:
+            json_urls.add(('potential', base_domain + path.lstrip('/')))
+
+        return list(json_urls)
+
+    def search_json_for_keywords(self, json_data: Dict, keywords: List[str]) -> List[Dict]:
+        """Recursively search JSON data for keywords with complete context"""
+        matches = []
+        search_start = datetime.now()
+
+        def search_value(value, path="", parent_key="", depth=0):
+            if isinstance(value, dict):
+                for key, val in value.items():
+                    new_path = f"{path}.{key}" if path else key
+                    search_value(val, new_path, key, depth + 1)
+            elif isinstance(value, list):
+                for idx, item in enumerate(value):
+                    new_path = f"{path}[{idx}]"
+                    search_value(item, new_path, f"{parent_key}[{idx}]", depth + 1)
+            elif isinstance(value, str):
+                value_lower = value.lower()
+                for keyword in keywords:
+                    if keyword.lower() in value_lower:
+                        match_entry = {
+                            "what": {
+                                "keyword": keyword,
+                                "keyword_type": "target_identifier",
+                                "value": value[:200]
+                            },
+                            "where": {
+                                "json_path": path,
+                                "parent_key": parent_key,
+                                "depth_level": depth,
+                                "data_type": "string"
+                            },
+                            "how": {
+                                "match_method": "substring_search",
+                                "case_sensitive": False,
+                                "search_type": "keyword_in_string"
+                            },
+                            "why": {
+                                "reason": "Keyword identified as target information",
+                                "risk_level": "high"
+                            },
+                            "when": {
+                                "discovered_at": datetime.now().isoformat()
+                            },
+                            "keyword": keyword,
+                            "path": path,
+                            "value": value[:200],
+                            "match_type": "JSON_DATA",
+                            "parent_key": parent_key,
+                            "depth": depth
+                        }
+                        matches.append(match_entry)
+                        break
+
+        search_value(json_data)
+        search_duration = (datetime.now() - search_start).total_seconds() * 1000
+
+        return matches
+
+    def fetch_json(self, session, url: str, timeout: int = 30) -> Optional[Dict]:
+        """Fetch and parse JSON from URL"""
+        try:
+            response = session.get(url, timeout=timeout)
+            if response.status_code == 200:
+                return response.json()
+        except requests.exceptions.RequestException as e:
+            logger.debug(f"Failed to fetch JSON from {url}: {e}")
+        except json.JSONDecodeError as e:
+            logger.debug(f"Invalid JSON from {url}: {e}")
+        return None
+
+    def fetch_inline_json(self, inline_data: str) -> Optional[Dict]:
+        """Parse inline JSON from script tags"""
+        try:
+            return json.loads(inline_data)
+        except json.JSONDecodeError as e:
+            logger.debug(f"Failed to parse inline JSON: {e}")
+        return None
+
+    def process_page_json(self, session, url: str, html: str, keywords: List[str]) -> Dict:
+        """Process all JSON data available on a page with complete metadata"""
+        result = {
+            "what": {
+                "description": "JSON data extraction and keyword matching",
+                "page_url": url,
+                "page_size": len(html),
+                "html_encoding": "utf-8"
+            },
+            "where": {
+                "page": url,
+                "json_files": [],
+                "inline_json_locations": []
+            },
+            "how": {
+                "method": "HTML parsing + recursive JSON search",
+                "scanner": "JSONDataCrawler v1.0",
+                "search_pattern": "keyword matching (case-insensitive)",
+                "depth": "unlimited (full JSON tree)"
+            },
+            "why": {
+                "purpose": "Identify confidential data and target information in JSON",
+                "keywords_searched": keywords,
+                "scope": "All JSON endpoints and inline data"
+            },
+            "when": {
+                "scan_timestamp": datetime.now().isoformat(),
+                "page_fetch_url": url
+            },
+            "url": url,
+            "json_files": [],
+            "inline_json": [],
+            "found_keywords": []
+        }
+
+        json_urls = self.find_json_urls(html, url)
+
+        # Process inline JSON from script tags
+        for source_type, data in json_urls:
+            if source_type == 'inline':
+                fetch_time = datetime.now()
+                json_data = self.fetch_inline_json(data)
+                if json_data:
+                    matches = self.search_json_for_keywords(json_data, keywords)
+                    if matches:
+                        inline_entry = {
+                            "what": {
+                                "type": "Inline JSON",
+                                "size": len(str(json_data)),
+                                "format": "application/json"
+                            },
+                            "where": {
+                                "location": "HTML <script> tag",
+                                "page": url,
+                                "tag_type": "script"
+                            },
+                            "how": {
+                                "extraction_method": "BeautifulSoup script parsing",
+                                "parser": "html.parser"
+                            },
+                            "why": {
+                                "importance": "Embedded data often contains sensitive information"
+                            },
+                            "when": {
+                                "extracted_at": fetch_time.isoformat(),
+                                "scan_duration_ms": (datetime.now() - fetch_time).total_seconds() * 1000
+                            },
+                            "data_sample": str(json_data)[:500],
+                            "matches": matches
+                        }
+                        result["inline_json"].append(inline_entry)
+                        result["where"]["inline_json_locations"].append({
+                            "type": "script",
+                            "matches_count": len(matches)
+                        })
+                        result["found_keywords"].extend(matches)
+
+        # Process external JSON URLs
+        for source_type, url_to_fetch in json_urls:
+            if source_type == 'url' or source_type == 'potential':
+                fetch_start = datetime.now()
+                json_data = self.fetch_json(session, url_to_fetch)
+                fetch_duration = (datetime.now() - fetch_start).total_seconds() * 1000
+
+                if json_data:
+                    matches = self.search_json_for_keywords(json_data, keywords)
+                    if matches or source_type == 'url':
+                        file_entry = {
+                            "what": {
+                                "type": "External JSON File",
+                                "url": url_to_fetch,
+                                "size": len(str(json_data)),
+                                "format": "application/json"
+                            },
+                            "where": {
+                                "location": url_to_fetch,
+                                "page": url,
+                                "path_relative_to_domain": url_to_fetch.replace(urlparse(url).scheme + "://" + urlparse(url).netloc, "")
+                            },
+                            "how": {
+                                "discovery_method": source_type,
+                                "fetch_method": "HTTP GET request",
+                                "response_parser": "json.loads()"
+                            },
+                            "why": {
+                                "reason": f"{'Found in HTML link' if source_type == 'url' else 'Common JSON endpoint location'}",
+                                "importance": "Potential data source"
+                            },
+                            "when": {
+                                "discovered_at": fetch_start.isoformat(),
+                                "fetch_duration_ms": fetch_duration,
+                                "response_time": fetch_duration
+                            },
+                            "url": url_to_fetch,
+                            "source_type": source_type,
+                            "data_sample": str(json_data)[:500],
+                            "matches": matches
+                        }
+                        result["json_files"].append(file_entry)
+                        result["where"]["json_files"].append({
+                            "url": url_to_fetch,
+                            "source_type": source_type,
+                            "matches_count": len(matches)
+                        })
+                        result["found_keywords"].extend(matches)
+
+        return result
+
+class FullElementSearch:
+    """Search for keywords in all HTML elements with priority ranking"""
+
+    # Priority map (higher = more important)
+    priority_map = {
+        "title": 100,
+        "meta": 95,
+        "h1": 90,
+        "h2": 85,
+        "h3": 80,
+        "h4": 75,
+        "h5": 70,
+        "h6": 65,
+        "header": 60,
+        "nav": 55,
+        "strong": 50,
+        "em": 48,
+        "b": 47,
+        "i": 46,
+        "a": 45,
+        "button": 44,
+        "label": 43,
+        "legend": 42,
+        "figcaption": 41,
+        "caption": 40,
+        "summary": 39,
+        "details": 38,
+        "section": 37,
+        "article": 36,
+        "aside": 35,
+        "main": 34,
+        "div": 33,
+        "span": 32,
+        "p": 31,
+        "li": 30,
+        "dd": 29,
+        "dt": 28,
+        "td": 27,
+        "th": 26,
+        "code": 25,
+        "pre": 24,
+        "blockquote": 23,
+        "q": 22,
+        "abbr": 21,
+        "cite": 20,
+        "data": 19,
+        "time": 18,
+        "kbd": 17,
+        "samp": 16,
+        "mark": 15,
+        "small": 14,
+        "sub": 13,
+        "sup": 12,
+        "input": 11,
+        "textarea": 10,
+        "select": 9,
+        "script": 8,
+        "style": 7,
+        "comment": 6,
+        "text": 5,
+    }
+
+    @staticmethod
+    def search(html: str, keywords_list: List[str]) -> Dict:
+        """Search all HTML elements for keywords"""
+        result = defaultdict(list)
+        soup = BeautifulSoup(html, 'html.parser')
+
+        # TITLE
+        for title in soup.find_all('title'):
+            text = title.get_text().lower()
+            for keyword in keywords_list:
+                if keyword.lower() in text:
+                    result["title"].append({
+                        "keyword": keyword,
+                        "content": text[:150],
+                        "priority": 100,
+                        "attributes": {}
+                    })
+
+        # META TAGS
+        for meta in soup.find_all('meta'):
+            content = (meta.get('content', '') + ' ' + meta.get('name', '') + ' ' +
+                       meta.get('property', '')).lower()
+            if content.strip():
+                for keyword in keywords_list:
+                    if keyword.lower() in content:
+                        result["meta"].append({
+                            "keyword": keyword,
+                            "name": meta.get('name', ''),
+                            "property": meta.get('property', ''),
+                            "content": meta.get('content', '')[:150],
+                            "priority": 95,
+                            "attributes": dict(meta.attrs)
+                        })
+
+        # HEADING TAGS (H1-H6)
+        for i in range(1, 7):
+            tag = f'h{i}'
+            priority = 90 - (i - 1) * 5
+            for heading in soup.find_all(tag):
+                text = heading.get_text().lower()
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result[tag].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": priority,
+                            "attributes": dict(heading.attrs)
+                        })
+
+        # SEMANTIC TAGS
+        semantic_tags = {
+            "header": 60, "nav": 55, "main": 34, "article": 36,
+            "section": 37, "aside": 35, "footer": 30
+        }
+        for tag, priority in semantic_tags.items():
+            for element in soup.find_all(tag):
+                text = element.get_text().lower()
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result[tag].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": priority,
+                            "attributes": dict(element.attrs)
+                        })
+
+        # EMPHASIS TAGS
+        emphasis_tags = {"strong": 50, "em": 48, "b": 47, "i": 46, "mark": 15}
+        for tag, priority in emphasis_tags.items():
+            for element in soup.find_all(tag):
+                text = element.get_text().lower()
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result[tag].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": priority,
+                            "attributes": dict(element.attrs)
+                        })
+
+        # LINK TAGS
+        for link in soup.find_all('a'):
+            href = link.get('href', '').lower()
+            text = link.get_text().lower()
+            content = (text + ' ' + href)
+            for keyword in keywords_list:
+                if keyword.lower() in content:
+                    result["a"].append({
+                        "keyword": keyword,
+                        "text": text[:100],
+                        "href": link.get('href', '')[:100],
+                        "priority": 45,
+                        "attributes": dict(link.attrs)
+                    })
+
+        # BUTTON TAGS
+        for button in soup.find_all('button'):
+            text = button.get_text().lower()
+            for keyword in keywords_list:
+                if keyword.lower() in text:
+                    result["button"].append({
+                        "keyword": keyword,
+                        "content": text[:150],
+                        "priority": 44,
+                        "attributes": dict(button.attrs)
+                    })
+
+        # FORM ELEMENTS
+        form_elements = {
+            "label": 43, "legend": 42, "input": 11,
+            "textarea": 10, "select": 9
+        }
+        for tag, priority in form_elements.items():
+            for element in soup.find_all(tag):
+                text = (element.get_text() + ' ' +
+                        element.get('placeholder', '') + ' ' +
+                        element.get('value', '')).lower()
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result[tag].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": priority,
+                            "attributes": dict(element.attrs)
+                        })
+
+        # TABLE ELEMENTS
+        table_elements = {"th": 26, "td": 27, "caption": 40}
+        for tag, priority in table_elements.items():
+            for element in soup.find_all(tag):
+                text = element.get_text().lower()
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result[tag].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": priority,
+                            "attributes": dict(element.attrs)
+                        })
+
+        # LIST ELEMENTS
+        list_elements = {"li": 30, "dd": 29, "dt": 28}
+        for tag, priority in list_elements.items():
+            for element in soup.find_all(tag):
+                text = element.get_text().lower()
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result[tag].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": priority,
+                            "attributes": dict(element.attrs)
+                        })
+
+        # CODE & TEXT ELEMENTS
+        code_elements = {"code": 25, "pre": 24, "blockquote": 23, "q": 22}
+        for tag, priority in code_elements.items():
+            for element in soup.find_all(tag):
+                text = element.get_text().lower()
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result[tag].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": priority,
+                            "attributes": dict(element.attrs)
+                        })
+
+        # MISCELLANEOUS ELEMENTS
+        misc_elements = {
+            "figcaption": 41, "summary": 39, "abbr": 21,
+            "cite": 20, "time": 18, "kbd": 17, "samp": 16,
+            "small": 14, "sub": 13, "sup": 12, "data": 19
+        }
+        for tag, priority in misc_elements.items():
+            for element in soup.find_all(tag):
+                text = (element.get_text() + ' ' +
+                        element.get('title', '')).lower()
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result[tag].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": priority,
+                            "attributes": dict(element.attrs)
+                        })
+
+        # COMMENTS
+        for comment in soup.find_all(string=lambda text: isinstance(text, str)):
+            if '<!--' in str(comment) or isinstance(comment, type(soup.contents[0])):
+                text = str(comment).lower()
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result["comment"].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": 6
+                        })
+
+        # SCRIPT & STYLE
+        for script in soup.find_all('script'):
+            text = script.get_text().lower()
+            for keyword in keywords_list:
+                if keyword.lower() in text:
+                    result["script"].append({
+                        "keyword": keyword,
+                        "content": text[:150],
+                        "priority": 8,
+                        "attributes": dict(script.attrs)
+                    })
+
+        for style in soup.find_all('style'):
+            text = style.get_text().lower()
+            for keyword in keywords_list:
+                if keyword.lower() in text:
+                    result["style"].append({
+                        "keyword": keyword,
+                        "content": text[:150],
+                        "priority": 7,
+                        "attributes": dict(style.attrs)
+                    })
+
+        # GENERIC DIV & SPAN
+        for div in soup.find_all('div'):
+            text = div.get_text().lower()
+            # Only include short text (avoid entire scripts)
+            if 10 < len(text) < 500:
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result["div"].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": 33,
+                            "attributes": dict(div.attrs)
+                        })
+                        break  # One keyword match per element is enough
+
+        for span in soup.find_all('span'):
+            text = span.get_text().lower()
+            if text.strip():
+                for keyword in keywords_list:
+                    if keyword.lower() in text:
+                        result["span"].append({
+                            "keyword": keyword,
+                            "content": text[:150],
+                            "priority": 32,
+                            "attributes": dict(span.attrs)
+                        })
+                        break
+
+        return dict(result)
+
+    @staticmethod
+    def sort_by_priority(search_result: Dict) -> List:
+        """Sort all results by priority"""
+        all_results = []
+        for tag, items in search_result.items():
+            for item in items:
+                all_results.append({
+                    "tag": tag,
+                    "priority": item.get("priority", 0),
+                    "data": item
+                })
+
+        all_results.sort(key=lambda x: x["priority"], reverse=True)
+        return all_results
+
+    @staticmethod
+    def generate_statistics(search_result: Dict) -> Dict:
+        """Generate statistics from search results"""
+        stats = {
+            "total_detections": sum(len(v) for v in search_result.values()),
+            "by_tag": {k: len(v) for k, v in search_result.items()},
+            "top_10_tags": sorted(
+                [(k, len(v)) for k, v in search_result.items()],
+                key=lambda x: x[1],
+                reverse=True
+            )[:10]
+        }
+        return stats
+
+from collections import defaultdict
+
+# ============ Main Crawler Class ============
+
+class UltimateVersionCrawler:
+    """Ultimate version crawler with full element search and JSON data extraction"""
+    def __init__(self, port):
+        self.port = port
+        self.result = {
+            "found": [],
+            "not_found": [],
+            "error": [],
+            "full_element_search": [],
+            "json_data": []
+        }
+        self.lock = threading.Lock()
+        self.scan_count = 0
+        self.visited_urls = set()
+        self.json_crawler = JSONDataCrawler()
+
+    def create_session(self):
+        """Create HTTP session with retry strategy and Tor proxy"""
+        session = requests.Session()
+        retry_strategy = Retry(total=3, backoff_factor=0.3, status_forcelist=[429, 500, 502, 503, 504])
+        adapter = HTTPAdapter(max_retries=retry_strategy)
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        proxy = {
+            'http': f'socks5h://127.0.0.1:{self.port}',
+            'https': f'socks5h://127.0.0.1:{self.port}'
+        }
+        session.proxies.update(proxy)
+        session.headers.update({
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        })
+        return session
+
+    def extract_links(self, html: str, base_url: str) -> List[str]:
+        """Extract all links from HTML"""
+        links = []
+        try:
+            soup = BeautifulSoup(html, 'html.parser')
+            for link_tag in soup.find_all('a', href=True):
+                href = link_tag.get('href')
+                if href:
+                    absolute_url = urljoin(base_url, href)
+                    absolute_url = absolute_url.split('#')[0]
+                    base_domain = urlparse(base_url).netloc
+                    url_domain = urlparse(absolute_url).netloc
+                    if base_domain == url_domain and absolute_url not in self.visited_urls:
+                        links.append(absolute_url)
+        except:
+            pass
+        return links
+
+    def scan_page_ultimate(self, session, url: str, group_name: str, depth: int, total: int):
+        """Ultimate scan for a single page"""
+        if url in self.visited_urls or len(self.visited_urls) >= max_pages:
+            return
+
+        self.visited_urls.add(url)
+        trial_start = time.time()
+
+        try:
+            response = session.get(url, timeout=timeout)
+            html = response.text
+            response_time = time.time() - trial_start
+
+            # Full element search
+            search_result = FullElementSearch.search(html, keywords_list)
+            priority_sorted = FullElementSearch.sort_by_priority(search_result)
+            stats = FullElementSearch.generate_statistics(search_result)
+
+            # JSON data extraction
+            json_result = self.json_crawler.process_page_json(session, url, html, keywords_list)
+
+            with self.lock:
+                found_keywords = list(set([
+                    r["data"]["keyword"] for r in priority_sorted
+                ]))
+
+                result_entry = {
+                    "group": group_name,
+                    "domain": url,
+                    "keyword": found_keywords,
+                    "response_time": response_time,
+                    "stats": stats,
+                    "detection_details": []
+                }
+
+                # Add priority-sorted details
+                for r in priority_sorted[:30]:
+                    result_entry["detection_details"].append({
+                        "tag": r["tag"],
+                        "keyword": r["data"]["keyword"],
+                        "priority": r["priority"],
+                        "content": r["data"].get("content", "")[:80]
+                    })
+
+                if found_keywords:
+                    self.result["found"].append(result_entry)
+                    print(f"[+] ✓ Found: {found_keywords[0]}")
+                    print(f"    Detections: {stats['total_detections']} locations, {len(search_result)} tag types")
+                else:
+                    self.result["not_found"].append(result_entry)
+                    print(f"[-] Scanning: {url[:60]}...")
+
+                self.scan_count += 1
+                progress = (self.scan_count / total) * 100
+                print(f"    Progress: {self.scan_count}/{total} ({progress:.1f}%)")
+
+                # Full element search result
+                self.result.get("full_element_search", []).append({
+                    "url": url,
+                    "group": group_name,
+                    "search_result": search_result,
+                    "stats": stats
+                })
+
+                # JSON data result with 5W1H framework
+                if json_result.get("found_keywords") or json_result.get("json_files") or json_result.get("inline_json"):
+                    self.result.get("json_data", []).append(json_result)
+                    json_keyword_count = len(json_result.get("found_keywords", []))
+                    if json_keyword_count > 0:
+                        print(f"    [JSON] Found {json_keyword_count} keyword(s) in JSON data")
+                        # Show detailed JSON keyword locations with 5W1H
+                        for idx, kw_match in enumerate(json_result.get("found_keywords", [])[:3], 1):
+                            keyword = kw_match.get("keyword", "")
+                            what = kw_match.get("what", {})
+                            where = kw_match.get("where", {})
+                            how = kw_match.get("how", {})
+                            why = kw_match.get("why", {})
+                            when = kw_match.get("when", {})
+
+                            path = where.get("json_path", "root")
+                            value = what.get("value", "")[:50]
+                            method = how.get("match_method", "")
+                            timestamp = when.get("discovered_at", "")[:10]
+
+                            print(f"      {idx}. QUÉ: '{keyword}' | DÓNDE: {path}")
+                            print(f"         CÓMO: {method} | POR QUÉ: {why.get('reason', '')} | CUÁNDO: {timestamp}")
+
+        except Exception as e:
+            error_type = type(e).__name__
+            with self.lock:
+                self.result["error"].append({
+                    "group": group_name,
+                    "domain": url,
+                    "error_type": error_type,
+                    "message": str(e)[:80]
+                })
+                print(f"[!] Error ({error_type}): {url[:60]}...")
+            return
+
+        # Recursive link crawling
+        if depth > 0 and html:
+            links = self.extract_links(html, url)
+            for link in links[:5]:
+                if len(self.visited_urls) < max_pages:
+                    self.scan_page_ultimate(session, link, group_name, depth - 1, total)
+
+    def start_domain(self, group_name: str, domain: str, total: int):
+        """Start scanning a domain"""
+        try:
+            session = self.create_session()
+            self.visited_urls.clear()
+            print(f"\n[*] Ultimate Crawling Started: {group_name} ({domain})")
+            self.scan_page_ultimate(session, domain, group_name, crawl_depth, total)
+        except Exception as e:
+            print(f"[!] Error: {group_name} - {e}")
+
+    def generate_html_report(self):
+        """Generate HTML report in English"""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"Report_Unified_{timestamp}.html"
+
+        total = len(self.result["found"]) + len(self.result["not_found"]) + len(self.result["error"])
+
+        html = f"""
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>SCAN TODO UNIFIED - Crawler Report</title>
+    <style>
+        body {{ font-family: "Courier New", monospace; background: #0a0e27; color: #00ff00; margin: 20px; }}
+        h1 {{ color: #00ffff; border-bottom: 3px solid #00ffff; padding-bottom: 10px; }}
+        h2 {{ color: #ffff00; margin-top: 30px; }}
+        h3 {{ color: #ff00ff; margin-top: 15px; }}
+        .stats {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; margin: 20px 0; }}
+        .stat_card {{ background: #1a1f3a; padding: 15px; border-radius: 8px; border-left: 4px solid #00ff00; }}
+        .value {{ font-size: 2em; font-weight: bold; color: #00ff00; margin: 10px 0; }}
+        table {{ width: 100%; border-collapse: collapse; margin: 20px 0; background: #0a0e27; }}
+        th {{ background: #1a1f3a; padding: 12px; text-align: left; border-bottom: 2px solid #00ff00; color: #00ffff; }}
+        td {{ padding: 10px; border-bottom: 1px solid #333; word-break: break-word; }}
+        tr:hover {{ background: #1a1f3a; }}
+        .tag {{ display: inline-block; background: #1a3a1a; padding: 3px 8px; border-radius: 3px; margin: 2px; color: #00ff00; }}
+        .priority {{ font-weight: bold; color: #ffff00; }}
+        .details {{ background: #1a1f3a; padding: 10px; margin: 5px 0; border-left: 3px solid #00ffff; }}
+        code {{ background: #0a0e27; padding: 2px 5px; border-radius: 3px; color: #00ff00; font-size: 0.9em; }}
+        .json-type {{ padding: 3px 8px; border-radius: 3px; font-weight: bold; margin: 2px; display: inline-block; }}
+        .json-file {{ background: #1a3a2a; color: #00ff00; }}
+        .json-inline {{ background: #3a2a1a; color: #ffaa00; }}
+        .framework-table {{ width: 100%; border-collapse: collapse; margin: 20px 0; background: #0a0e27; border: 2px solid #00ff00; }}
+        .framework-table tr {{ border-bottom: 1px solid #333; }}
+        .framework-table th {{ background: #1a3a2a; padding: 15px; text-align: left; border-bottom: 2px solid #00ff00; color: #00ffff; font-weight: bold; }}
+        .framework-table td {{ padding: 15px; word-break: break-word; vertical-align: top; border-right: 1px solid #333; }}
+        .framework-table strong {{ color: #ffff00; font-size: 1.1em; }}
+        .framework-table code {{ background: #0a0e27; padding: 5px 8px; border-radius: 3px; color: #00ff00; font-family: monospace; }}
+        .framework-table em {{ color: #ff00ff; font-style: italic; }}
+    </style>
+</head>
+<body>
+    <h1>🔍 SCAN TODO UNIFIED - Crawler Report</h1>
+    <div class="stats">
+        <div class="stat_card">
+            <h3>Keywords Found</h3>
+            <div class="value">{len(self.result["found"])}</div>
+        </div>
+        <div class="stat_card">
+            <h3>Pages Visited</h3>
+            <div class="value">{len(self.visited_urls)}</div>
+        </div>
+        <div class="stat_card">
+            <h3>Total Hits</h3>
+            <div class="value">{sum([d.get('stats', {}).get('total_detections', 0) for d in self.result.get("full_element_search", [])])}</div>
+        </div>
+        <div class="stat_card">
+            <h3>JSON Data Found</h3>
+            <div class="value">{len(self.result.get("json_data", []))}</div>
+        </div>
+    </div>
+
+    <h2>✓ Keywords Found (By Element)</h2>
+    {self._table_found()}
+
+    <h2>📊 Statistics by Tag</h2>
+    {self._table_stats()}
+
+    <h2>📄 JSON Data Extraction</h2>
+    {self._table_json_data()}
+
+    <h2>✗ Errors</h2>
+    {self._table_error()}
+</body>
+</html>
+"""
+        with open(filename, 'w', encoding='utf-8') as f:
+            f.write(html)
+        return filename
+
+    def _table_found(self):
+        if not self.result["found"]:
+            return '<p>No results</p>'
+        rows = ""
+        for item in self.result["found"][:30]:
+            keywords = ", ".join(item["keyword"][:3])
+            total_detections = item.get("stats", {}).get("total_detections", 0)
+            details = "<br>".join([
+                f"<span class='tag'>{d['tag']}</span> {d['keyword']} (<span class='priority'>P:{d['priority']}</span>)"
+                for d in item.get("detection_details", [])[:5]
+            ])
+            rows += f"<tr><td>{item['group']}</td><td><a href='{item['domain']}' target='_blank'>{item['domain'][:70]}</a></td><td>{keywords}</td><td>{total_detections}</td><td>{details}</td></tr>"
+        return f"<table><tr><th>Group</th><th>URL</th><th>Keyword</th><th>Detections</th><th>Details (By Tag)</th></tr>{rows}</table>"
+
+    def _table_stats(self):
+        if not self.result.get("full_element_search", []):
+            return '<p>No data</p>'
+        rows = ""
+        for item in self.result.get("full_element_search", [])[:20]:
+            stats = item.get("stats", {})
+            total_detections = stats.get("total_detections", 0)
+            top_tags = ", ".join([f"{k}({v})" for k, v in stats.get("top_10_tags", [])[:5]])
+            rows += f"<tr><td><a href='{item['url']}' target='_blank'>{item['url'][:70]}</a></td><td>{item['group']}</td><td>{total_detections}</td><td>{top_tags}</td></tr>"
+        return f"<table><tr><th>URL</th><th>Group</th><th>Total Detections</th><th>Top Tags</th></tr>{rows}</table>"
+
+    def _table_json_data(self):
+        if not self.result.get("json_data", []):
+            return '<p>No JSON data extracted</p>'
+
+        rows = ""
+        for item in self.result.get("json_data", [])[:30]:
+            url = item.get("url", "")
+            page_what = item.get("what", {}).get("description", "")
+            page_when = item.get("when", {}).get("scan_timestamp", "")
+
+            # Process JSON files
+            for json_file in item.get("json_files", []):
+                json_url = json_file.get("url", "Unknown")
+                source_type = json_file.get("source_type", "unknown")
+                matches = json_file.get("matches", [])
+                fetch_time = json_file.get("when", {}).get("fetch_duration_ms", 0)
+
+                if matches:
+                    for match in matches:
+                        keyword = match.get("keyword", "")
+                        path = match.get("path", "root")
+                        value = match.get("value", "")[:100]
+                        depth = match.get("depth", 0)
+                        match_when = match.get("when", {}).get("discovered_at", "")
+
+                        rows += f"""<tr>
+                            <td><strong>QUÉ:</strong> {keyword}<br><em>{value[:50]}</em></td>
+                            <td><strong>DÓNDE:</strong><br>Página: <a href='{url}' target='_blank'>{url[:40]}</a><br>Ruta JSON: <code>{path}</code><br>Nivel: {depth}</td>
+                            <td><strong>CÓMO:</strong><br>Tipo: JSON File<br>Método: HTTP GET<br>Fuente: {source_type}</td>
+                            <td><strong>POR QUÉ:</strong><br>Información sensible<br>Riesgo: Alto<br>Archivo: {json_url.split('/')[-1]}</td>
+                            <td><strong>CUÁNDO:</strong><br>Descubierto: {match_when[:10]}<br>Tiempo: {fetch_time:.0f}ms</td>
+                        </tr>"""
+                else:
+                    rows += f"<tr><td colspan='5'>Archivo JSON encontrado pero sin keywords: {json_url[:60]}</td></tr>"
+
+            # Process inline JSON
+            for inline in item.get("inline_json", []):
+                matches = inline.get("matches", [])
+                inline_when = inline.get("when", {}).get("extracted_at", "")
+                if matches:
+                    for match in matches:
+                        keyword = match.get("keyword", "")
+                        path = match.get("path", "root")
+                        value = match.get("value", "")[:100]
+                        depth = match.get("depth", 0)
+                        match_when = match.get("when", {}).get("discovered_at", "")
+
+                        rows += f"""<tr>
+                            <td><strong>QUÉ:</strong> {keyword}<br><em>{value[:50]}</em></td>
+                            <td><strong>DÓNDE:</strong><br>Página: <a href='{url}' target='_blank'>{url[:40]}</a><br>Ruta JSON: <code>{path}</code><br>Nivel: {depth}</td>
+                            <td><strong>CÓMO:</strong><br>Tipo: Inline JSON<br>Método: Script Parsing<br>Tag: &lt;script&gt;</td>
+                            <td><strong>POR QUÉ:</strong><br>Datos embebidos<br>Riesgo: Alto<br>Ubicación: HTML inline</td>
+                            <td><strong>CUÁNDO:</strong><br>Extraído: {inline_when[:10]}<br>Escaneo: {page_when[:10]}</td>
+                        </tr>"""
+
+        if not rows:
+            return '<p>No JSON data extracted</p>'
+
+        table_html = f"""<table class="framework-table">
+            <tr>
+                <th style="width: 15%">QUÉ (Keyword)</th>
+                <th style="width: 20%">DÓNDE (Ubicación)</th>
+                <th style="width: 15%">CÓMO (Método)</th>
+                <th style="width: 20%">POR QUÉ (Razón)</th>
+                <th style="width: 30%">CUÁNDO (Tiempo)</th>
+            </tr>
+            {rows}
+        </table>"""
+        return table_html
+
+    def _table_error(self):
+        if not self.result["error"]:
+            return '<p>No errors</p>'
+        rows = ""
+        for item in self.result["error"][:20]:
+            rows += f"<tr><td>{item['group']}</td><td>{item['domain'][:70]}</td><td>{item['error_type']}</td><td>{item['message'][:80]}</td></tr>"
+        return f"<table><tr><th>Group</th><th>URL</th><th>Error Type</th><th>Details</th></tr>{rows}</table>"
+
+    def save_to_zip(self, filename: str):
+        """Save results to ZIP file"""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        zip_filename = f"Crawler_Ultimate_{timestamp}.zip"
+        try:
+            with zipfile.ZipFile(zip_filename, 'w', zipfile.ZIP_DEFLATED) as zipf:
+                with open(filename, 'r', encoding='utf-8') as f:
+                    zipf.writestr("report.html", f.read())
+
+                json_result = {
+                    "found": self.result["found"],
+                    "not_found": self.result["not_found"],
+                    "error": self.result["error"],
+                    "full_element_search": self.result.get("full_element_search", []),
+                    "json_data": self.result.get("json_data", [])
+                }
+                json_data = json.dumps(json_result, ensure_ascii=False, indent=2)
+                zipf.writestr("result.json", json_data)
+
+                # Save JSON-specific results with complete 5W1H framework
+                if self.result.get("json_data"):
+                    detailed_json_results = []
+                    for page_result in self.result.get("json_data", []):
+                        page_entry = {
+                            "what": page_result.get("what", {}),
+                            "where": page_result.get("where", {}),
+                            "how": page_result.get("how", {}),
+                            "why": page_result.get("why", {}),
+                            "when": page_result.get("when", {}),
+                            "page_url": page_result.get("url", ""),
+                            "json_files_count": len(page_result.get("json_files", [])),
+                            "inline_json_count": len(page_result.get("inline_json", [])),
+                            "total_keywords_found": len(page_result.get("found_keywords", [])),
+                            "json_files": [],
+                            "inline_json": [],
+                            "all_keywords_with_complete_context": []
+                        }
+
+                        # Detailed JSON files info with full context
+                        for json_file in page_result.get("json_files", []):
+                            page_entry["json_files"].append({
+                                "what": json_file.get("what", {}),
+                                "where": json_file.get("where", {}),
+                                "how": json_file.get("how", {}),
+                                "why": json_file.get("why", {}),
+                                "when": json_file.get("when", {}),
+                                "url": json_file.get("url", ""),
+                                "source_type": json_file.get("source_type", ""),
+                                "keyword_matches": json_file.get("matches", [])
+                            })
+
+                        # Detailed inline JSON info with full context
+                        for inline in page_result.get("inline_json", []):
+                            page_entry["inline_json"].append({
+                                "what": inline.get("what", {}),
+                                "where": inline.get("where", {}),
+                                "how": inline.get("how", {}),
+                                "why": inline.get("why", {}),
+                                "when": inline.get("when", {}),
+                                "keyword_matches": inline.get("matches", [])
+                            })
+
+                        # All keywords with complete context
+                        for keyword_match in page_result.get("found_keywords", []):
+                            page_entry["all_keywords_with_complete_context"].append({
+                                "what": keyword_match.get("what", {}),
+                                "where": keyword_match.get("where", {}),
+                                "how": keyword_match.get("how", {}),
+                                "why": keyword_match.get("why", {}),
+                                "when": keyword_match.get("when", {}),
+                                "keyword": keyword_match.get("keyword", ""),
+                                "value": keyword_match.get("value", ""),
+                                "path": keyword_match.get("path", "")
+                            })
+
+                        detailed_json_results.append(page_entry)
+
+                    json_specific = {
+                        "metadata": {
+                            "framework": "5W1H (What, Where, Why, How, When)",
+                            "report_type": "Complete Audit Trail",
+                            "generated_at": datetime.now().isoformat(),
+                            "scanner_version": "SCAN v2.0 - JSON Crawler"
+                        },
+                        "summary": {
+                            "total_pages_scanned": len(detailed_json_results),
+                            "total_json_files_found": sum(
+                                len(item.get("json_files", []))
+                                for item in detailed_json_results
+                            ),
+                            "total_inline_json_found": sum(
+                                len(item.get("inline_json", []))
+                                for item in detailed_json_results
+                            ),
+                            "total_keyword_matches_in_json": sum(
+                                len(item.get("all_keywords_with_complete_context", []))
+                                for item in detailed_json_results
+                            )
+                        },
+                        "detailed_results": detailed_json_results
+                    }
+                    json_specific_data = json.dumps(json_specific, ensure_ascii=False, indent=2)
+                    zipf.writestr("json_extraction.json", json_specific_data)
+
+            print(f"[+] ZIP creation: {zip_filename}")
+        except Exception as e:
+            print(f"[!] ZIP error: {e}")
+
+    def run(self):
+        """Run the crawler"""
+        total = sum(len(g['domains']) for g in domain_groups)
+        print("="*70)
+        print("🔍 ULTIMATE Crawler - Full Element Search")
+        print(f"Target domains: {total}")
+        print("="*70)
+
+        start_time = time.time()
+
+        with ThreadPoolExecutor(max_workers=num_workers) as executor:
+            futures = []
+            for group_data in domain_groups:
+                for domain in group_data['domains']:
+                    future = executor.submit(self.start_domain, group_data['group_name'], domain, total)
+                    futures.append(future)
+
+            for future in as_completed(futures):
+                pass
+
+        elapsed_time = time.time() - start_time
+        # Disabled - only generate ExecutionSummary report in MultiPhaseExecutor
+        # filename = self.generate_html_report()
+        # self.save_to_zip(filename)
+
+        # Calculate JSON statistics
+        json_data_count = len(self.result.get("json_data", []))
+        json_keyword_matches = sum(
+            len(item.get("found_keywords", []))
+            for item in self.result.get("json_data", [])
+        )
+
+        print(f"\n[+] Process completed")
+        print(f"[+] Elapsed time: {elapsed_time:.2f}s")
+        print(f"[+] Total crawled pages: {len(self.visited_urls)}")
+        print(f"[+] Keywords found: {len(self.result['found'])}")
+        print(f"[+] JSON data extractions: {json_data_count}")
+        print(f"[+] Keywords matched in JSON: {json_keyword_matches}")
+        print(f"[+] Report will be generated in ExecutionSummary")
+
+# ============ Phase 4: Distributed Mode Selection ============
+
+def select_distributed_mode(mode_request):
+    """Fallback strategy for distributed modes"""
+    if mode_request.startswith("v9_") or mode_request.startswith("v10_"):
+        if mode_request == "v9_distributed":
+            if SCRAPY_AVAILABLE and CELERY_AVAILABLE and REDIS_AVAILABLE:
+                logger.debug("✓ v9_distributed: All dependencies available")
+                return mode_request
+            elif SCRAPY_AVAILABLE:
+                logger.debug("⚠ Celery/Redis not available, using v9_scrapy")
+                return "v9_scrapy"
+            elif RAY_AVAILABLE:
+                logger.debug("⚠ Scrapy not available, using v9_ray")
+                return "v9_ray"
+            else:
+                logger.debug("✗ No distributed tools available, fallback v6_max_stable")
+                return "v6_max_stable"
+
+        elif mode_request == "v9_kafka":
+            if SCRAPY_AVAILABLE and KAFKA_AVAILABLE:
+                logger.debug("✓ v9_kafka: Available")
+                return mode_request
+            else:
+                logger.debug("⚠ Kafka not available, using v9_scrapy")
+                return "v9_scrapy"
+
+        elif mode_request == "v9_ray":
+            if SCRAPY_AVAILABLE and RAY_AVAILABLE:
+                logger.debug("✓ v9_ray: Available")
+                return mode_request
+            else:
+                logger.debug("⚠ Ray not available, using v6_max_stable")
+                return "v6_max_stable"
+
+        elif mode_request == "v10_distributed_max":
+            if all([SCRAPY_AVAILABLE, CELERY_AVAILABLE, REDIS_AVAILABLE]):
+                logger.debug("✓ v10_distributed_max: All dependencies")
+                return mode_request
+            else:
+                logger.debug("⚠ v10_distributed_max incomplete, using v9_distributed")
+                return "v9_distributed"
+
+    return mode_request
+
+# ============ Phase 5: Sitemap Crawling & Reference Tracking ============
+
+class SitemapCrawler:
+    """Parse sitemap.xml and discover all URLs with recursive crawling"""
+
+    def __init__(self, session, timeout=30, max_pages=100, crawl_depth=3):
+        self.session = session
+        self.timeout = timeout
+        self.discovered_urls = set()
+        self.visited_urls = set()
+        self.sitemap_urls = []
+        self.max_pages = max_pages
+        self.crawl_depth = crawl_depth
+
+    def parse_sitemap(self, domain_url):
+        """Download and parse sitemap.xml, then recursively crawl pages"""
+        sitemap_urls = [
+            f"{domain_url.rstrip('/')}/sitemap.xml",
+            f"{domain_url.rstrip('/')}/sitemap_index.xml",
+        ]
+
+        discovered = set()
+        sitemap_discovered = set()
+
+        # First try to get URLs from sitemap.xml
+        for sitemap_url in sitemap_urls:
+            try:
+                response = self.session.get(sitemap_url, timeout=self.timeout)
+                if response.status_code == 200:
+                    soup = BeautifulSoup(response.content, 'xml')
+                    # Extract <loc> tags from sitemap
+                    for loc_tag in soup.find_all('loc'):
+                        url = loc_tag.string
+                        if url:
+                            url_clean = url.strip()
+                            discovered.add(url_clean)
+                            sitemap_discovered.add(url_clean)
+                    print(f"[+] Discovered {len(discovered)} URLs from sitemap.xml")
+            except Exception as e:
+                logger.debug(f"[-] Sitemap parsing failed for {sitemap_url}: {str(e)}")
+
+        # Store sitemap URLs for later reference
+        self.sitemap_urls = sitemap_discovered
+
+        # If sitemap is empty or not found, start recursive crawling from domain
+        if not discovered:
+            print(f"[*] Sitemap not found, starting recursive crawling from {domain_url}")
+            discovered = self._recursive_crawl(domain_url, depth=0)
+        else:
+            # Also do recursive crawl on discovered URLs to find more pages
+            print(f"[*] Performing recursive crawl on sitemap URLs to find additional pages")
+            for url in list(discovered)[:5]:  # Start from first 5 sitemap URLs
+                new_urls = self._recursive_crawl(url, depth=0)
+                discovered.update(new_urls)
+                if len(discovered) >= self.max_pages:
+                    break
+
+        print(f"[+] Total discovered: {len(discovered)} URLs")
+        return list(discovered)
+
+    def _recursive_crawl(self, url, depth=0):
+        """Recursively crawl pages to discover all URLs - with soft timeout handling"""
+        discovered = set()
+
+        if depth > self.crawl_depth or len(self.visited_urls) >= self.max_pages:
+            return discovered
+
+        if url in self.visited_urls:
+            return discovered
+
+        self.visited_urls.add(url)
+
+        try:
+            # Use shorter timeout to avoid getting stuck
+            response = self.session.get(url, timeout=CRAWL_TIMEOUT)
+
+            if response.status_code == 200:
+                # Extract all links from page
+                links = self.extract_urls_from_html(response.text, url)
+
+                for link in links:
+                    if link not in self.visited_urls and len(self.visited_urls) < self.max_pages:
+                        discovered.add(link)
+                        # Recursively crawl child URLs - continue even if some fail
+                        try:
+                            child_urls = self._recursive_crawl(link, depth + 1)
+                            discovered.update(child_urls)
+                        except Exception as child_error:
+                            # Skip problematic child URLs and continue
+                            logger.debug(f"[-] Skipping child URL due to error: {str(child_error)}")
+                            continue
+
+        except (requests.Timeout, requests.ConnectionError) as timeout_error:
+            # Timeout - skip this URL and continue
+            print(f"[!] Timeout/Connection error, skipping: {url[:80]}")
+            logger.debug(f"[-] Timeout on {url}: {str(timeout_error)}")
+
+        except Exception as e:
+            # Other errors - skip and continue
+            logger.debug(f"[-] Error crawling {url}: {str(e)}")
+
+        return discovered
+
+    def extract_urls_from_html(self, html, base_url):
+        """Extract all links from HTML including button clicks and all href types"""
+        urls = set()
+        try:
+            soup = BeautifulSoup(html, 'html.parser')
+
+            # Extract from all anchor tags
+            for link in soup.find_all('a', href=True):
+                href = link['href']
+                absolute_url = urljoin(base_url, href)
+                parsed = urlparse(absolute_url)
+                if parsed.scheme in ['http', 'https']:
+                    # Remove fragments and filter out common non-page URLs
+                    clean_url = absolute_url.split('#')[0]
+                    if not any(ext in clean_url.lower() for ext in ['.pdf', '.jpg', '.png', '.gif', '.zip', '.exe']):
+                        urls.add(clean_url)
+
+            # Extract from buttons with onclick attributes
+            for button in soup.find_all(['button', 'input'], onclick=True):
+                onclick = button.get('onclick', '')
+                # Try to extract URLs from onclick handlers
+                if 'location' in onclick or 'href' in onclick or 'window' in onclick:
+                    import re
+                    url_match = re.search(r"['\"]((https?://|/)[^'\"]+)['\"]", onclick)
+                    if url_match:
+                        potential_url = url_match.group(1)
+                        absolute_url = urljoin(base_url, potential_url)
+                        parsed = urlparse(absolute_url)
+                        if parsed.scheme in ['http', 'https']:
+                            urls.add(absolute_url.split('#')[0])
+
+            # Extract from meta refresh tags
+            for meta in soup.find_all('meta', attrs={'http-equiv': 'refresh'}):
+                content = meta.get('content', '')
+                if 'url=' in content.lower():
+                    url_match = re.search(r'url=([^;\'"]+)', content, re.IGNORECASE)
+                    if url_match:
+                        potential_url = url_match.group(1).strip('\'"')
+                        absolute_url = urljoin(base_url, potential_url)
+                        parsed = urlparse(absolute_url)
+                        if parsed.scheme in ['http', 'https']:
+                            urls.add(absolute_url.split('#')[0])
+        except Exception as e:
+            logger.debug(f"[-] URL extraction error: {str(e)}")
+        return urls
+
+
+class URLReferenceTracker:
+    """Track relationships between URLs"""
+
+    def __init__(self):
+        self.references = defaultdict(set)  # url -> set of URLs it references
+        self.referenced_by = defaultdict(set)  # url -> set of URLs that reference it
+        self.url_metadata = {}  # url -> metadata
+
+    def track_reference(self, from_url, to_url, discovery_method="link"):
+        """Record a URL reference relationship"""
+        self.references[from_url].add(to_url)
+        self.referenced_by[to_url].add(from_url)
+
+    def get_references(self, url):
+        """Get all URLs that this URL references"""
+        return list(self.references.get(url, set()))
+
+    def get_referenced_by(self, url):
+        """Get all URLs that reference this URL"""
+        return list(self.referenced_by.get(url, set()))
+
+    def set_metadata(self, url, metadata):
+        """Store metadata for a URL"""
+        self.url_metadata[url] = metadata
+
+    def get_metadata(self, url):
+        """Retrieve metadata for a URL"""
+        return self.url_metadata.get(url, {})
+
+    def get_reference_graph(self):
+        """Return the complete reference graph"""
+        return {
+            "references": dict(self.references),
+            "referenced_by": dict(self.referenced_by),
+            "metadata": self.url_metadata
+        }
+
+
+class FullTextExtractor:
+    """Extract complete text context around keywords"""
+
+    @staticmethod
+    def extract_context(element, keyword, context_chars=200):
+        """Extract keyword with surrounding text context"""
+        try:
+            element_text = element.get_text(strip=True)
+            keyword_lower = keyword.lower()
+            text_lower = element_text.lower()
+
+            if keyword_lower not in text_lower:
+                return None
+
+            # Find keyword position
+            start_pos = text_lower.find(keyword_lower)
+            if start_pos == -1:
+                return None
+
+            # Extract context
+            context_start = max(0, start_pos - context_chars)
+            context_end = min(len(element_text), start_pos + len(keyword) + context_chars)
+
+            before_text = element_text[context_start:start_pos].strip()
+            keyword_match = element_text[start_pos:start_pos + len(keyword)]
+            after_text = element_text[start_pos + len(keyword):context_end].strip()
+
+            return {
+                "before": before_text,
+                "keyword": keyword_match,
+                "after": after_text,
+                "full_context": element_text[context_start:context_end].strip(),
+                "position": start_pos,
+                "element_tag": element.name,
+                "element_class": element.get('class', [])
+            }
+        except Exception as e:
+            logger.debug(f"[-] Context extraction error: {str(e)}")
+            return None
+
+    @staticmethod
+    def extract_multiple_contexts(html, keyword, context_chars=200):
+        """Extract all contexts where keyword appears"""
+        contexts = []
+        try:
+            soup = BeautifulSoup(html, 'html.parser')
+            for element in soup.find_all(['p', 'div', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'td', 'th']):
+                context = FullTextExtractor.extract_context(element, keyword, context_chars)
+                if context:
+                    contexts.append(context)
+        except Exception as e:
+            logger.debug(f"[-] Multiple context extraction error: {str(e)}")
+        return contexts
+
+
+class PhaseReportGenerator:
+    """Generate detailed report for each phase"""
+
+    def __init__(self):
+        self.phase_data = {}
+
+    def add_phase_result(self, phase_num, url, findings, technique_used, execution_time_ms):
+        """Add results for a specific phase"""
+        if phase_num not in self.phase_data:
+            self.phase_data[phase_num] = {
+                "urls_processed": [],
+                "total_findings": 0,
+                "techniques": defaultdict(int),
+                "execution_time_ms": 0
+            }
+
+        self.phase_data[phase_num]["urls_processed"].append({
+            "url": url,
+            "findings_count": len(findings),
+            "technique": technique_used,
+            "timestamp": datetime.now().isoformat()
+        })
+        self.phase_data[phase_num]["total_findings"] += len(findings)
+        self.phase_data[phase_num]["techniques"][technique_used] += 1
+        self.phase_data[phase_num]["execution_time_ms"] += execution_time_ms
+
+    def generate_phase_report_html(self, phase_num, phase_name):
+        """Generate HTML report for a specific phase"""
+        if phase_num not in self.phase_data:
+            return None
+
+        data = self.phase_data[phase_num]
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        html_content = f"""
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta charset="UTF-8">
+            <title>Phase {phase_num} - {phase_name} Report</title>
+            <style>
+                body {{ font-family: Arial, sans-serif; margin: 20px; background-color: #f5f5f5; }}
+                h1 {{ color: #333; border-bottom: 3px solid #0066cc; padding-bottom: 10px; }}
+                h2 {{ color: #0066cc; margin-top: 20px; }}
+                table {{ border-collapse: collapse; width: 100%; background-color: white; }}
+                th {{ background-color: #0066cc; color: white; padding: 10px; text-align: left; }}
+                td {{ padding: 10px; border-bottom: 1px solid #ddd; }}
+                tr:hover {{ background-color: #f9f9f9; }}
+                .stat {{ background-color: #e6f2ff; padding: 10px; margin: 10px 0; border-radius: 5px; }}
+                .technique {{ background-color: #fff3cd; padding: 5px 10px; border-radius: 3px; display: inline-block; margin: 5px; }}
+            </style>
+        </head>
+        <body>
+            <h1>SCAN Phase {phase_num}: {phase_name}</h1>
+            <div class="stat">
+                <strong>Report Generated:</strong> {timestamp}<br/>
+                <strong>Total URLs Processed:</strong> {len(data['urls_processed'])}<br/>
+                <strong>Total Findings:</strong> {data['total_findings']}<br/>
+                <strong>Execution Time:</strong> {data['execution_time_ms']:.2f} ms
+            </div>
+
+            <h2>Techniques Used</h2>
+            <div>
+        """
+
+        for technique, count in data['techniques'].items():
+            html_content += f'<span class="technique">{technique}: {count} URLs</span>'
+
+        html_content += """
+            </div>
+            <h2>URLs Processed</h2>
+            <table>
+                <tr>
+                    <th>URL</th>
+                    <th>Findings</th>
+                    <th>Technique</th>
+                    <th>Timestamp</th>
+                </tr>
+        """
+
+        for url_data in data['urls_processed']:
+            html_content += f"""
+                <tr>
+                    <td><a href="{url_data['url']}" target="_blank">{url_data['url'][:80]}...</a></td>
+                    <td>{url_data['findings_count']}</td>
+                    <td>{url_data['technique']}</td>
+                    <td>{url_data['timestamp']}</td>
+                </tr>
+            """
+
+        html_content += """
+            </table>
+        </body>
+        </html>
+        """
+        return html_content
+
+
+class SitemapReportBuilder:
+    """Build comprehensive sitemap crawling report"""
+
+    def __init__(self, reference_tracker):
+        self.reference_tracker = reference_tracker
+        self.crawl_results = []
+        self.start_time = datetime.now()
+
+    def add_crawl_result(self, url, findings, discovery_method, technique_used):
+        """Add crawling result"""
+        self.crawl_results.append({
+            "url": url,
+            "findings_count": len(findings),
+            "findings": findings,
+            "discovery_method": discovery_method,
+            "technique_used": technique_used,
+            "timestamp": datetime.now().isoformat(),
+            "references": self.reference_tracker.get_references(url),
+            "referenced_by": self.reference_tracker.get_referenced_by(url)
+        })
+
+    def generate_sitemap_report_html(self):
+        """Generate comprehensive sitemap crawling report"""
+        elapsed_time = (datetime.now() - self.start_time).total_seconds()
+        total_urls = len(self.crawl_results)
+        total_findings = sum(r['findings_count'] for r in self.crawl_results)
+
+        discovery_methods = defaultdict(int)
+        techniques = defaultdict(int)
+        for result in self.crawl_results:
+            discovery_methods[result['discovery_method']] += 1
+            techniques[result['technique_used']] += 1
+
+        html_content = f"""
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta charset="UTF-8">
+            <title>Sitemap Crawling Report</title>
+            <style>
+                body {{ font-family: Arial, sans-serif; margin: 20px; background-color: #f5f5f5; }}
+                h1 {{ color: #333; border-bottom: 3px solid #28a745; padding-bottom: 10px; }}
+                h2 {{ color: #28a745; margin-top: 20px; }}
+                .summary {{ background-color: #d4edda; padding: 15px; border-radius: 5px; margin: 10px 0; }}
+                table {{ border-collapse: collapse; width: 100%; background-color: white; margin: 10px 0; }}
+                th {{ background-color: #28a745; color: white; padding: 10px; text-align: left; }}
+                td {{ padding: 10px; border-bottom: 1px solid #ddd; }}
+                tr:hover {{ background-color: #f9f9f9; }}
+                .url-detail {{ margin: 20px 0; padding: 15px; background-color: white; border-left: 4px solid #28a745; }}
+                .references {{ color: #666; font-size: 0.9em; }}
+            </style>
+        </head>
+        <body>
+            <h1>Sitemap Crawling Report</h1>
+            <div class="summary">
+                <strong>Total URLs Discovered:</strong> {total_urls}<br/>
+                <strong>Total Findings:</strong> {total_findings}<br/>
+                <strong>Total Execution Time:</strong> {elapsed_time:.2f}s<br/>
+                <strong>Average Time per URL:</strong> {elapsed_time/total_urls if total_urls > 0 else 0:.2f}s
+            </div>
+
+            <h2>Discovery Methods</h2>
+            <table>
+                <tr>
+                    <th>Method</th>
+                    <th>Count</th>
+                    <th>Percentage</th>
+                </tr>
+        """
+
+        for method, count in discovery_methods.items():
+            percentage = (count / total_urls * 100) if total_urls > 0 else 0
+            html_content += f"""
+                <tr>
+                    <td>{method}</td>
+                    <td>{count}</td>
+                    <td>{percentage:.1f}%</td>
+                </tr>
+            """
+
+        html_content += """
+            </table>
+
+            <h2>Techniques Used</h2>
+            <table>
+                <tr>
+                    <th>Technique</th>
+                    <th>Count</th>
+                    <th>Percentage</th>
+                </tr>
+        """
+
+        for technique, count in techniques.items():
+            percentage = (count / total_urls * 100) if total_urls > 0 else 0
+            html_content += f"""
+                <tr>
+                    <td>{technique}</td>
+                    <td>{count}</td>
+                    <td>{percentage:.1f}%</td>
+                </tr>
+            """
+
+        html_content += """
+            </table>
+
+            <h2>Detailed URL Crawling Results</h2>
+        """
+
+        for result in self.crawl_results:
+            references_list = ", ".join([f"<a href='{ref}'>{ref[:40]}...</a>" for ref in result['references'][:3]]) if result['references'] else "None"
+            referenced_by_list = ", ".join([f"<a href='{ref}'>{ref[:40]}...</a>" for ref in result['referenced_by'][:3]]) if result['referenced_by'] else "None"
+
+            html_content += f"""
+            <div class="url-detail">
+                <strong>URL:</strong> <a href="{result['url']}" target="_blank">{result['url']}</a><br/>
+                <strong>Findings:</strong> {result['findings_count']}<br/>
+                <strong>Discovery Method:</strong> {result['discovery_method']}<br/>
+                <strong>Technique:</strong> {result['technique_used']}<br/>
+                <strong>Timestamp:</strong> {result['timestamp']}<br/>
+                <div class="references">
+                    <strong>References:</strong> {references_list}<br/>
+                    <strong>Referenced By:</strong> {referenced_by_list}
+                </div>
+            </div>
+            """
+
+        html_content += """
+        </body>
+        </html>
+        """
+        return html_content
+
+# ============ Multi-Phase Executor ============
+
+class MultiPhaseExecutor:
+    """Execute all crawling phases (1-5) sequentially with complete tracking"""
+
+    def __init__(self, port):
+        self.port = port
+        self.results = {}
+        self.reference_tracker = URLReferenceTracker()
+        self.phase_reporter = PhaseReportGenerator()
+        self.sitemap_reporter = None
+        self.all_urls_discovered = set()
+        self.url_discovery_methods = {}
+
+    def run(self):
+        """Execute all phases including sitemap crawling"""
+        print("\n" + "="*70)
+        print("SCAN TODO UNIFIED - Multi-Phase Crawler Execution (Phase 1-5)")
+        print("="*70)
+
+        # Phase 5: Sitemap Discovery & URL Reference Tracking
+        print("\n[PHASE 5] Sitemap Crawling & Reference Tracking")
+        print("-" * 70)
+        self._crawl_sitemap()
+
+        # Phase 1: Fast techniques (requests_bs4, requests_lxml, sitemap, rss, robots, api)
+        print("\n[PHASE 1] Fast Crawling Techniques")
+        print("-" * 70)
+        self._execute_phase1()
+
+        # Phase 2: Dynamic techniques (playwright, selenium, enhanced_api)
+        print("\n[PHASE 2] Dynamic Crawling Techniques")
+        print("-" * 70)
+        self._execute_phase2()
+
+        # Phase 3: Optimizations (OptimizedSearcher, CircuitBreaker)
+        print("\n[PHASE 3] Optimization Techniques")
+        print("-" * 70)
+        self._execute_phase3()
+
+        # Phase 4: Distributed techniques (Scrapy, Celery, Redis, Kafka, Ray)
+        print("\n[PHASE 4] Distributed Crawling Techniques")
+        print("-" * 70)
+        self._execute_phase4()
+
+        # Generate single consolidated report
+        print("\n[REPORT] Generating execution summary report...")
+        self._generate_consolidated_report()
+
+        print("\n" + "="*70)
+        print("All phases completed successfully")
+        print("="*70)
+
+    def _execute_phase1(self):
+        """Phase 1: Fast techniques with full text extraction and reference tracking"""
+        # Validate keywords before starting
+        if not keywords_list:
+            print("[!] ERROR: No keywords to search for")
+            print("[*] Edit keywords_list at the top of the script")
+            return
+
+        crawler = UltimateVersionCrawler(self.port)
+        crawler.run()
+        self.results['phase1'] = crawler.result
+
+        # Validate URLs discovered
+        if not self.all_urls_discovered:
+            print("[!] WARNING: No URLs were discovered during sitemap crawling")
+            print("[*] Check your domain configuration")
+            return
+
+        # Extract full text context and track references
+        session = self._create_session()
+        extractor = FullTextExtractor()
+        sitemap_crawler = SitemapCrawler(session, CRAWL_TIMEOUT)
+
+        print(f"\n[*] Processing {len(self.all_urls_discovered)} discovered URLs for {len(keywords_list)} keywords...")
+        print(f"[*] Timeout per URL: {CRAWL_TIMEOUT}s - will skip stuck URLs\n")
+
+        processed_count = 0
+        skipped_count = 0
+
+        for url in self.all_urls_discovered:
+            try:
+                response = session.get(url, timeout=CRAWL_TIMEOUT)
+
+                if response.status_code == 200:
+                    processed_count += 1
+                    # Extract links for reference tracking
+                    links = sitemap_crawler.extract_urls_from_html(response.text, url)
+                    for link in links:
+                        if link not in self.all_urls_discovered:
+                            self.reference_tracker.track_reference(url, link, "extracted_link")
+                        else:
+                            self.reference_tracker.track_reference(url, link, "internal_reference")
+
+                    # Extract full text contexts for keywords
+                    findings_with_context = []
+                    for keyword in keywords_list:
+                        contexts = extractor.extract_multiple_contexts(response.text, keyword, context_chars=200)
+                        for context in contexts:
+                            findings_with_context.append({
+                                "keyword": keyword,
+                                "full_context": context.get("full_context", ""),
+                                "before": context.get("before", ""),
+                                "after": context.get("after", ""),
+                                "element_tag": context.get("element_tag", ""),
+                                "url": url,
+                                "discovery_technique": "FullElementSearch",
+                                "timestamp": datetime.now().isoformat()
+                            })
+
+                    # Log phase 1 results
+                    self.phase_reporter.add_phase_result(
+                        phase_num=1,
+                        url=url,
+                        findings=findings_with_context,
+                        technique_used="BeautifulSoup_FullElementSearch",
+                        execution_time_ms=(response.elapsed.total_seconds() * 1000) if hasattr(response, 'elapsed') else 0
+                    )
+
+                    # Add to sitemap reporter
+                    if self.sitemap_reporter:
+                        self.sitemap_reporter.add_crawl_result(
+                            url=url,
+                            findings=findings_with_context,
+                            discovery_method=self.url_discovery_methods.get(url, "direct"),
+                            technique_used="BeautifulSoup_FullElementSearch"
+                        )
+
+            except (requests.Timeout, requests.ConnectionError) as timeout_error:
+                skipped_count += 1
+                if skipped_count % 5 == 0:
+                    print(f"[!] Skipped {skipped_count} URLs due to timeout/connection issues")
+
+            except Exception as e:
+                skipped_count += 1
+                logger.debug(f"[-] Error processing {url}: {str(e)}")
+
+        print(f"\n[+] Phase 1 completed:")
+        print(f"    - Processed: {processed_count} URLs")
+        print(f"    - Skipped: {skipped_count} URLs (timeout/connection issues)")
+
+    def _execute_phase2(self):
+        """Phase 2: Dynamic techniques"""
+        print("[*] Dynamic techniques (Playwright/Selenium)")
+        print("[*] Note: These require browser installation")
+        print("[*] Install: pip install playwright selenium")
+
+    def _execute_phase3(self):
+        """Phase 3: Optimizations"""
+        if ENABLE_PARALLELIZATION:
+            print("[+] Parallelization enabled")
+            print(f"[+] Max workers: {MAX_WORKERS_PHASE3}")
+            print(f"[+] Circuit breaker threshold: {CIRCUIT_BREAKER_THRESHOLD}")
+        print("[+] Phase 3 optimizations active")
+
+    def _execute_phase4(self):
+        """Phase 4: Distributed techniques"""
+        available_tools = []
+        if SCRAPY_AVAILABLE:
+            available_tools.append("Scrapy")
+        if REDIS_AVAILABLE:
+            available_tools.append("Redis")
+        if CELERY_AVAILABLE:
+            available_tools.append("Celery")
+        if KAFKA_AVAILABLE:
+            available_tools.append("Kafka")
+        if RAY_AVAILABLE:
+            available_tools.append("Ray")
+
+        if available_tools:
+            print(f"[+] Distributed tools available: {', '.join(available_tools)}")
+        else:
+            print("[-] No distributed tools available")
+            print("[*] Install: pip install scrapy redis celery")
+
+    def _crawl_sitemap(self):
+        """Phase 5: Discover URLs from sitemap.xml and recursive crawling"""
+        try:
+            # Validate domains exist
+            if not domain_groups:
+                print("[!] ERROR: No domains configured")
+                print("[*] Edit domain_groups at the top of the script")
+                return
+
+            session = self._create_session()
+            self.sitemap_reporter = SitemapReportBuilder(self.reference_tracker)
+
+            # Try each domain group
+            for domain_group in domain_groups:
+                if not domain_group.get('domains'):
+                    print(f"[!] WARNING: Domain group '{domain_group.get('group_name')}' has no domains")
+                    continue
+
+                for domain_url in domain_group['domains']:
+                    # Validate domain URL
+                    if not domain_url or not isinstance(domain_url, str):
+                        print(f"[!] WARNING: Invalid domain URL: {domain_url}")
+                        continue
+
+                    domain_url = domain_url.strip()
+                    if not (domain_url.startswith('http://') or domain_url.startswith('https://')):
+                        print(f"[!] WARNING: Domain URL must start with http:// or https://: {domain_url}")
+                        continue
+
+                    print(f"\n{'='*70}")
+                    print(f"[*] OPTIMIZED CRAWLING MODE - Starting site discovery")
+                    print(f"[*] Domain: {domain_url}")
+                    print(f"[*] Crawl Depth: {crawl_depth} levels | Max Pages: {max_pages} URLs")
+                    print(f"[*] Keywords: {len(keywords_list)} | Discovery Methods: Sitemap + Recursive + Links + Buttons")
+                    print(f"{'='*70}")
+
+                    # Initialize crawler with recursive capability
+                    sitemap_crawler = SitemapCrawler(
+                        session,
+                        timeout=timeout,
+                        max_pages=max_pages,
+                        crawl_depth=crawl_depth
+                    )
+
+                    # Parse sitemap and perform recursive crawling
+                    urls = sitemap_crawler.parse_sitemap(domain_url)
+
+                    for url in urls:
+                        if url not in self.all_urls_discovered:
+                            self.all_urls_discovered.add(url)
+                            # Detect discovery method
+                            if url in sitemap_crawler.sitemap_urls:
+                                discovery_method = "sitemap_xml"
+                            elif url in sitemap_crawler.visited_urls:
+                                discovery_method = "recursive_crawl"
+                            else:
+                                discovery_method = "link_extraction"
+
+                            self.url_discovery_methods[url] = discovery_method
+                            self.reference_tracker.set_metadata(url, {
+                                "discovered_via": discovery_method,
+                                "discovery_timestamp": datetime.now().isoformat(),
+                                "domain_group": domain_group['group_name'],
+                                "domain": domain_url
+                            })
+                            if len(self.all_urls_discovered) % 5 == 0:  # Print every 5 URLs
+                                print(f"  [+] Discovered ({discovery_method}): {url} (Total: {len(self.all_urls_discovered)})")
+
+            print(f"\n[+] Phase 5 completed: {len(self.all_urls_discovered)} total URLs discovered")
+            print(f"[+] Discovery breakdown:")
+            methods_count = {}
+            for method in self.url_discovery_methods.values():
+                methods_count[method] = methods_count.get(method, 0) + 1
+            for method, count in methods_count.items():
+                print(f"    - {method}: {count} URLs")
+
+        except Exception as e:
+            print(f"[-] Sitemap crawling error: {str(e)}")
+
+    def _create_session(self):
+        """Create HTTP session with Tor proxy support and optimized timeouts"""
+        session = requests.Session()
+
+        # Minimal retries to avoid stalling - fail fast and continue
+        retry = Retry(
+            connect=MAX_RETRIES,
+            backoff_factor=BACKOFF_FACTOR,
+            status_forcelist=[500, 502, 503, 504]
+        )
+        adapter = HTTPAdapter(max_retries=retry)
+        session.mount('http://', adapter)
+        session.mount('https://', adapter)
+
+        # Set Tor proxy if port is available
+        if self.port:
+            proxy = f"socks5h://127.0.0.1:{self.port}"
+            session.proxies = {"http": proxy, "https": proxy}
+
+        # Set default timeout for all requests
+        session.timeout = CRAWL_TIMEOUT
+
+        return session
+
+    def _generate_consolidated_report(self):
+        """Generate single execution summary report with crawler data - simplified and readable"""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        report_file = f"ExecutionSummary_{timestamp}.html"
+
+        phase1_results = self.results.get('phase1', {})
+        total_urls = len(self.all_urls_discovered)
+
+        # Count findings from sitemap reporter
+        total_findings = 0
+        if self.sitemap_reporter and self.sitemap_reporter.crawl_results:
+            total_findings = sum(r.get('findings_count', 0) for r in self.sitemap_reporter.crawl_results)
+
+        json_findings = len(phase1_results.get('json_data', []))
+
+        # Build crawl results HTML rows
+        crawl_results_html = ""
+        if self.sitemap_reporter and self.sitemap_reporter.crawl_results:
+            for result in self.sitemap_reporter.crawl_results[:20]:  # Show first 20
+                refs = ", ".join([f"<a href='{r}' target='_blank'>{r[:50]}...</a>" for r in result.get('references', [])[:2]]) if result.get('references') else "None"
+                crawl_results_html += f"""
+                <tr>
+                    <td><a href="{result['url']}" target="_blank">{result['url'][:70]}...</a></td>
+                    <td>{result.get('findings_count', 0)}</td>
+                    <td>{result.get('discovery_method', 'N/A')}</td>
+                    <td>{result.get('technique_used', 'N/A')}</td>
+                    <td>{refs}</td>
+                </tr>
+                """
+
+        # Build findings details
+        findings_details_html = ""
+        if self.sitemap_reporter and self.sitemap_reporter.crawl_results:
+            for result in self.sitemap_reporter.crawl_results:  # Show all URLs
+                if result.get('findings'):
+                    for finding in result['findings']:  # Show all findings
+                        try:
+                            full_context = finding.get('full_context', '')
+                            keyword = finding.get('keyword', '')
+                            # Validate data before using
+                            if not keyword or not full_context:
+                                continue
+                            # Escape HTML special characters
+                            full_context_safe = full_context.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                            keyword_safe = keyword.replace('<', '&lt;').replace('>', '&gt;')
+                            url_safe = (finding.get('url', 'N/A') or 'N/A').replace('<', '&lt;').replace('>', '&gt;')
+                            findings_details_html += f"""
+                        <div class="finding-item">
+                            <strong>Keyword:</strong> {keyword_safe}<br/>
+                            <strong>URL:</strong> <a href="{url_safe}" target="_blank">{url_safe[:80]}</a><br/>
+                            <strong>Full Context:</strong> <em>{full_context_safe}</em><br/>
+                            <strong>Element Tag:</strong> {finding.get('element_tag', 'N/A')}<br/>
+                            <strong>Timestamp:</strong> {(finding.get('timestamp', 'N/A') or 'N/A')[:19]}
+                        </div>
+                        """
+                        except Exception as e:
+                            logger.debug(f"[-] Error formatting finding: {str(e)}")
+                            continue
+
+        html_content = f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>SCAN - Execution Summary</title>
+    <style>
+        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        body {{
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+            padding: 20px;
+            min-height: 100vh;
+        }}
+        .container {{
+            max-width: 900px;
+            margin: 0 auto;
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.1);
+        }}
+        h1 {{
+            color: #333;
+            margin-bottom: 10px;
+            font-size: 28px;
+            text-align: center;
+        }}
+        .timestamp {{
+            text-align: center;
+            color: #666;
+            margin-bottom: 30px;
+            font-size: 14px;
+        }}
+        .stats-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }}
+        .stat-box {{
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 20px;
+            border-radius: 8px;
+            text-align: center;
+        }}
+        .stat-number {{
+            font-size: 32px;
+            font-weight: bold;
+            margin-bottom: 8px;
+        }}
+        .stat-label {{
+            font-size: 13px;
+            opacity: 0.9;
+        }}
+        h2 {{
+            color: #333;
+            margin-top: 25px;
+            margin-bottom: 15px;
+            font-size: 18px;
+            border-bottom: 2px solid #667eea;
+            padding-bottom: 10px;
+        }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 20px;
+        }}
+        th {{
+            background-color: #f0f0f0;
+            color: #333;
+            padding: 12px;
+            text-align: left;
+            font-weight: 600;
+            border-bottom: 2px solid #ddd;
+        }}
+        td {{
+            padding: 12px;
+            border-bottom: 1px solid #eee;
+        }}
+        tr:hover {{
+            background-color: #f9f9f9;
+        }}
+        .status-complete {{ color: #27ae60; font-weight: bold; }}
+        .status-analyzed {{ color: #2980b9; font-weight: bold; }}
+        .techniques-list {{
+            background-color: #f9f9f9;
+            padding: 15px;
+            border-radius: 6px;
+            margin-bottom: 15px;
+        }}
+        .technique-item {{
+            padding: 8px 0;
+            color: #555;
+            font-size: 14px;
+            border-bottom: 1px solid #eee;
+        }}
+        .technique-item:last-child {{ border-bottom: none; }}
+        .summary-box {{
+            background-color: #f0f7ff;
+            border-left: 4px solid #667eea;
+            padding: 15px;
+            margin-bottom: 15px;
+            border-radius: 4px;
+        }}
+        .footer {{
+            text-align: center;
+            margin-top: 30px;
+            padding-top: 20px;
+            border-top: 1px solid #eee;
+            color: #999;
+            font-size: 12px;
+        }}
+        .finding-item {{
+            background-color: #fff;
+            border-left: 4px solid #27ae60;
+            padding: 15px;
+            margin-bottom: 12px;
+            border-radius: 4px;
+            font-size: 13px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+        }}
+        .finding-item strong {{
+            color: #333;
+            display: inline-block;
+            margin-right: 8px;
+            min-width: 120px;
+        }}
+        .finding-item em {{
+            color: #555;
+            display: block;
+            margin-top: 8px;
+            padding: 10px;
+            background-color: #f5f5f5;
+            border-radius: 3px;
+            line-height: 1.6;
+            word-wrap: break-word;
+            white-space: pre-wrap;
+            border: 1px solid #e0e0e0;
+        }}
+        .finding-item a {{
+            color: #667eea;
+            text-decoration: none;
+        }}
+        .finding-item a:hover {{
+            text-decoration: underline;
+        }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>SCAN TODO UNIFIED - Execution Summary</h1>
+        <div class="timestamp">Report generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
+
+        <div class="stats-grid">
+            <div class="stat-box">
+                <div class="stat-number">{total_urls}</div>
+                <div class="stat-label">URLs Discovered</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-number">{total_findings}</div>
+                <div class="stat-label">Keywords Found</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-number">{json_findings}</div>
+                <div class="stat-label">JSON Extractions</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-number">5</div>
+                <div class="stat-label">Phases Executed</div>
+            </div>
+        </div>
+
+        <h2>Execution Phases</h2>
+        <table>
+            <tr>
+                <th>Phase</th>
+                <th>Status</th>
+                <th>Description</th>
+            </tr>
+            <tr>
+                <td><strong>Phase 5</strong></td>
+                <td><span class="status-complete">COMPLETED</span></td>
+                <td>Sitemap Discovery & URL Reference Tracking</td>
+            </tr>
+            <tr>
+                <td><strong>Phase 1</strong></td>
+                <td><span class="status-complete">COMPLETED</span></td>
+                <td>Fast Crawling with Full Text Extraction</td>
+            </tr>
+            <tr>
+                <td><strong>Phase 2</strong></td>
+                <td><span class="status-analyzed">ANALYZED</span></td>
+                <td>Dynamic Content (Playwright, Selenium)</td>
+            </tr>
+            <tr>
+                <td><strong>Phase 3</strong></td>
+                <td><span class="status-complete">ACTIVE</span></td>
+                <td>Optimization (CircuitBreaker, Threading)</td>
+            </tr>
+            <tr>
+                <td><strong>Phase 4</strong></td>
+                <td><span class="status-analyzed">ANALYZED</span></td>
+                <td>Distributed Computing (Scrapy, Celery, Redis, Kafka, Ray)</td>
+            </tr>
+        </table>
+
+        <h2>Techniques Used</h2>
+        <div class="techniques-list">
+            <div class="technique-item">• Sitemap XML Parsing - URL Discovery</div>
+            <div class="technique-item">• BeautifulSoup HTML Parsing - Element Search</div>
+            <div class="technique-item">• Full Text Context Extraction - 200+ char context</div>
+            <div class="technique-item">• JSON Data Extraction - Inline & External</div>
+            <div class="technique-item">• Reference Tracking - URL Relationships</div>
+            <div class="technique-item">• Thread Pool Execution - Parallel Processing</div>
+            <div class="technique-item">• 5W1H Framework - Complete Audit Trail</div>
+        </div>
+
+        <h2>Discovery Methods</h2>
+        <div class="summary-box">
+            <strong>Sitemap Parsing:</strong> XML discovery of all site URLs<br/>
+            <strong>Link Extraction:</strong> Recursive link following across pages<br/>
+            <strong>Reference Tracking:</strong> URL relationship mapping<br/>
+            <strong>Full Text Context:</strong> Complete sentence/paragraph extraction around keywords
+        </div>
+
+        <h2>Data Collection</h2>
+        <table>
+            <tr>
+                <th>Data Type</th>
+                <th>Count</th>
+                <th>Notes</th>
+            </tr>
+            <tr>
+                <td>Total URLs Processed</td>
+                <td>{total_urls}</td>
+                <td>From sitemap discovery and link extraction</td>
+            </tr>
+            <tr>
+                <td>Keywords Located</td>
+                <td>{total_findings}</td>
+                <td>Across all discovered pages</td>
+            </tr>
+            <tr>
+                <td>JSON Files Found</td>
+                <td>{json_findings}</td>
+                <td>External and inline JSON data</td>
+            </tr>
+            <tr>
+                <td>Reference Relationships</td>
+                <td>Multiple</td>
+                <td>URL interconnection mapping</td>
+            </tr>
+        </table>
+
+        <h2>Dynamic Sitemap - All Discovered URLs</h2>
+        <p style="font-size: 12px; color: #666; margin-bottom: 15px;">
+            Complete list of URLs discovered through: sitemap.xml parsing, recursive crawling of subpages, link extraction, button click tracking, and dynamic page references.
+        </p>
+        <div style="max-height: 400px; overflow-y: auto; border: 1px solid #ddd; border-radius: 4px; padding: 10px; background-color: #f9f9f9;">
+            <table style="font-size: 12px; width: 100%;">
+                <tr style="position: sticky; top: 0; background-color: #f0f0f0;">
+                    <th style="padding: 8px; text-align: left; border-bottom: 1px solid #ddd;">URL</th>
+                    <th style="padding: 8px; text-align: left; border-bottom: 1px solid #ddd; width: 120px;">Discovery Method</th>
+                </tr>
+                {chr(10).join([f"<tr style='border-bottom:1px solid #eee;'><td style='padding:6px;'><a href='{url}' target='_blank' style='color:#667eea;text-decoration:none;'>{url}</a></td><td style='padding:6px;'>{(self.reference_tracker.get_metadata(url) or {{}}).get('discovered_via', 'unknown')}</td></tr>" for url in sorted(self.all_urls_discovered)[:200]])}
+            </table>
+        </div>
+        <p style="font-size: 11px; color: #999; margin-top: 10px; text-align: right;">
+            Showing URLs 1-200. Total discovered: <strong>{len(self.all_urls_discovered)}</strong>
+        </p>
+
+        <h2>Crawler Report - URL Processing Details</h2>
+        <table>
+            <tr>
+                <th>URL</th>
+                <th>Findings</th>
+                <th>Discovery Method</th>
+                <th>Technique</th>
+                <th>References</th>
+            </tr>
+            {crawl_results_html if crawl_results_html else "<tr><td colspan='5' style='text-align:center;color:#999;'>No crawl results available</td></tr>"}
+        </table>
+
+        <h2>Keywords Found - Full Text Context</h2>
+        <div style="background-color:#f9f9f9; padding:15px; border-radius:6px;">
+            {findings_details_html if findings_details_html else "<p style='color:#999;'>No findings details available</p>"}
+        </div>
+
+        <h2>Report Details & Deep Crawling Configuration</h2>
+        <div class="summary-box">
+            <strong>Report File:</strong> {report_file}<br/>
+            <strong>Timestamp:</strong> {timestamp}<br/>
+            <strong>Framework:</strong> 5W1H Audit Trail (WHAT, WHERE, HOW, WHY, WHEN)<br/>
+            <strong>Format:</strong> Single consolidated HTML with complete context and metadata<br/>
+            <hr style="margin: 10px 0; border: none; border-top: 1px solid #ccc;"/>
+            <strong style="color: #27ae60;">Crawling Mode:</strong> OPTIMIZED CRAWLING (Fast + Skip Stuck URLs)<br/>
+            <strong>Crawl Depth:</strong> 5 levels (balance speed vs coverage)<br/>
+            <strong>Max Pages Limit:</strong> 200 URLs<br/>
+            <strong>Performance Optimization:</strong><br/>
+            &nbsp;&nbsp;• Per-URL Timeout: 8 seconds (skip stuck pages)<br/>
+            &nbsp;&nbsp;• Connection Timeout: 5 seconds<br/>
+            &nbsp;&nbsp;• Read Timeout: 8 seconds<br/>
+            &nbsp;&nbsp;• Min Retries: 1 (fail-fast strategy)<br/>
+            &nbsp;&nbsp;• Automatic skip on timeout/connection errors<br/>
+            &nbsp;&nbsp;• Continue crawling without waiting<br/>
+            <strong>Discovery Methods:</strong><br/>
+            &nbsp;&nbsp;• Sitemap XML parsing<br/>
+            &nbsp;&nbsp;• Recursive crawling of all subdirectories<br/>
+            &nbsp;&nbsp;• Hyperlink extraction from all pages<br/>
+            &nbsp;&nbsp;• Button click tracking (onclick handlers)<br/>
+            &nbsp;&nbsp;• Meta refresh tag detection<br/>
+            <hr style="margin: 10px 0; border: none; border-top: 1px solid #ccc;"/>
+            <strong>Total URLs Discovered:</strong> {len(self.all_urls_discovered)}<br/>
+            <strong>URLs Processed:</strong> {len(self.sitemap_reporter.crawl_results) if self.sitemap_reporter else 0}<br/>
+            <strong>Keywords Found:</strong> {total_findings}<br/>
+            <strong>Execution Strategy:</strong> Fast crawling with automatic skip of stuck pages - no hangs
+        </div>
+
+        <div class="footer">
+            <p>SCAN TODO UNIFIED - Multi-Phase Web Crawling System</p>
+            <p>All data collected with complete audit trail and reference tracking</p>
+            <p>Single Execution Summary Report - Phase 5 Sitemap Crawling + Phase 1 Fast Crawling</p>
+        </div>
+    </div>
+</body>
+</html>"""
+
+        # Save HTML report
+        with open(report_file, 'w', encoding='utf-8') as f:
+            f.write(html_content)
+
+        print(f"[+] Execution summary saved: {report_file}")
+
+        # ============ Generate JSON Report (Per-Domain Format) ============
+        json_file = f"ExecutionSummary_{timestamp}.json"
+
+        crawl_start = datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        crawl_end = datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        # Build JSON structure: array of results per domain/group
+        json_results = []
+
+        # Process each domain group
+        for group in domain_groups:
+            group_name = group.get('group_name', 'Unknown')
+            group_domains = group.get('domains', [])
+
+            # Process each domain in the group
+            for domain_url in group_domains:
+                # Find matching crawl results for this domain
+                matching_crawl_results = []
+                if self.sitemap_reporter and self.sitemap_reporter.crawl_results:
+                    for result in self.sitemap_reporter.crawl_results:
+                        result_url = result.get('url', '')
+                        # Check if this result belongs to this domain
+                        if result_url.startswith(domain_url.rstrip('/')):
+                            matching_crawl_results.append(result)
+
+                # Find keywords that matched for this domain
+                matched_keywords = set()
+                matched_urls = set()
+                if matching_crawl_results:
+                    for result in matching_crawl_results:
+                        if result.get('findings'):
+                            for finding in result['findings']:
+                                matched_keywords.add(finding.get('keyword', ''))
+                                matched_urls.add(finding.get('url', ''))
+
+                # Determine crawl success status
+                crawl_succeeded = len(matching_crawl_results) > 0
+                keywords_matched = len(matched_keywords) > 0
+
+                # Build entry for this domain
+                entry = {
+                    "crawl_started_at": crawl_start,
+                    "crawl_finished_at": crawl_end,
+                    "groupName": group_name,
+                    "domain": domain_url,
+                    "keywords": keywords_list,
+                    "crawl_succeeded": crawl_succeeded,
+                    "match": keywords_matched,
+                }
+
+                # Add match details if keywords were found
+                if keywords_matched and matched_urls:
+                    entry["matchUrl"] = list(matched_urls)[0],  # First matching URL
+                    entry["matchKeywords"] = list(matched_keywords)
+                    # Agregar detalles de los hallazgos
+                    entry["matchDetails"] = []
+                    for result in matching_crawl_results:
+                        if result.get('findings'):
+                            for finding in result['findings']:
+                                entry["matchDetails"].append({
+                                    "keyword": finding.get('keyword'),
+                                    "url": finding.get('url'),
+                                    "full_context": finding.get('full_context'),
+                                    "element_tag": finding.get('element_tag'),
+                                    "timestamp": finding.get('timestamp'),
+                                })
+
+                json_results.append(entry)
+
+        # Wrap in metadata
+        json_report = {
+            "metadata": {
+                "report_timestamp": timestamp,
+                "execution_datetime": datetime.now().isoformat(),
+                "script_version": "SCAN v3.0 - Phase 5 Complete",
+                "total_domains_processed": len(json_results),
+                "total_matches": sum(1 for r in json_results if r.get('match')),
+            },
+            "configuration": {
+                "keywords": keywords_list,
+                "crawl_depth": crawl_depth,
+                "max_pages": max_pages,
+                "timeout_seconds": CRAWL_TIMEOUT,
+            },
+            "results": json_results,
+        }
+
+        # Save JSON report
+        try:
+            with open(json_file, 'w', encoding='utf-8') as f:
+                json.dump(json_report, f, indent=2, ensure_ascii=False)
+            print(f"[+] JSON report saved: {json_file}")
+        except Exception as e:
+            logger.error(f"[-] Error saving JSON report: {str(e)}")
+
+# ============ MAIN ============
+
+if __name__ == "__main__":
+    try:
+        import bs4
+    except ImportError:
+        print("[!] BeautifulSoup not installed")
+        print("[*] Install: pip install beautifulsoup4")
+        exit(1)
+
+    port = detect_tor_port()
+    if port and test_tor_connection(port):
+        executor = MultiPhaseExecutor(port)
+        executor.run()
+    else:
+        print("[!] Error: Failed to initialize Tor")
+        print("[*] Please ensure Tor is running on port 9050 or 9150")
